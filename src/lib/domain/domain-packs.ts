@@ -1,4 +1,4 @@
-import type { DomainPack } from "./types";
+import type { DomainId, DomainPack } from "./types";
 
 export const DOMAIN_PACKS = {
   general: { id: "general", label: "通用", vocabulary: [], fields: [] },
@@ -28,4 +28,4 @@ export const DOMAIN_PACKS = {
       "warranty",
     ],
   },
-} as const satisfies Record<string, DomainPack>;
+} as const satisfies { [Id in DomainId]: DomainPack<Id> };

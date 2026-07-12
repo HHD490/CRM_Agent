@@ -57,17 +57,18 @@ export interface EquipmentProcurementFields {
 }
 
 export interface OpportunityFields {
-  name: string | null;
-  customerName: string | null;
-  contactName: string | null;
-  contactRole: string | null;
-  need: string | null;
+  title: string | null;
+  customerCompany: string | null;
+  contactPerson: string | null;
+  needSummary: string | null;
+  productsServices: string[] | null;
   budget: Budget | null;
+  purchaseTiming: string | null;
   stage: OpportunityStage | null;
-  expectedCloseDate: string | null;
-  nextStep: string | null;
-  competitor: string | null;
-  lossReason: string | null;
+  purchaseIntent: string | null;
+  decisionMakers: string[] | null;
+  nextActions: string[] | null;
+  owner: string | null;
   enterpriseSoftware: EnterpriseSoftwareFields | null;
   equipmentProcurement: EquipmentProcurementFields | null;
 }
@@ -95,14 +96,24 @@ export interface Opportunity {
   domain: DomainId;
   fields: OpportunityFields;
   fieldConfidence: OpportunityFieldConfidence;
+  fieldLocks: Partial<Record<OpportunityFieldKey, boolean>>;
+  needsReviewFields: OpportunityFieldKey[];
   createdAt: string;
   updatedAt: string;
 }
 
+export type OpportunitySuggestionFields = Omit<
+  Partial<OpportunityFields>,
+  "enterpriseSoftware" | "equipmentProcurement"
+> & {
+  enterpriseSoftware?: Partial<EnterpriseSoftwareFields>;
+  equipmentProcurement?: Partial<EquipmentProcurementFields>;
+};
+
 export interface OpportunitySuggestion {
   operation: OpportunityOperation;
   targetOpportunityId: string | null;
-  fields: Partial<OpportunityFields>;
+  fields: OpportunitySuggestionFields;
   evidence: Partial<Record<OpportunityFieldKey, string[]>>;
   confidence: Confidence;
   reason: string;
@@ -116,15 +127,31 @@ export interface AnalysisResult {
 
 export interface OpportunityEvent {
   id: string;
-  sessionId: string;
-  opportunityId: string | null;
-  suggestion: OpportunitySuggestion;
-  createdAt: string;
+  opportunityId: string;
+  type:
+    | "FIELD_UPDATED"
+    | "FIELD_LOCKED"
+    | "FIELD_UNLOCKED"
+    | "FIELD_MARKED_FOR_REVIEW";
+  field: OpportunityFieldKey;
+  oldValue: unknown;
+  newValue: unknown;
+  evidenceSegmentIds: string[];
+  actor: "ai" | "user" | "system";
+  confidence: Confidence | null;
+  timestamp: string;
 }
 
-export interface DomainPack {
-  id: DomainId;
+export type DomainPackField<Id extends DomainId> =
+  Id extends "enterprise_software"
+    ? keyof EnterpriseSoftwareFields
+    : Id extends "equipment_procurement"
+      ? keyof EquipmentProcurementFields
+      : never;
+
+export interface DomainPack<Id extends DomainId = DomainId> {
+  id: Id;
   label: string;
   vocabulary: readonly string[];
-  fields: readonly string[];
+  fields: readonly DomainPackField<Id>[];
 }

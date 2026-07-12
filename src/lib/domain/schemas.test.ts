@@ -41,21 +41,52 @@ describe("opportunitySuggestionSchema", () => {
     const result = opportunitySuggestionSchema.safeParse({
       operation: "UPDATE",
       targetOpportunityId: "opp-1",
-      fields: { name: "华东扩容", stage: "needs_confirmed" },
-      evidence: { name: ["segment-1"] },
+      fields: { title: "华东扩容", stage: "needs_confirmed" },
+      evidence: { title: ["segment-1"] },
       confidence: "medium",
       reason: "客户确认扩容需求",
     });
 
     expect(result.success).toBe(false);
+  });
+
+  it("accepts the canonical common field set when every field is evidenced", () => {
+    const fields = {
+      title: "华东 CRM 升级",
+      customerCompany: "示例科技",
+      contactPerson: "李经理",
+      needSummary: "升级客户关系管理系统",
+      productsServices: ["CRM 企业版"],
+      budget: null,
+      purchaseTiming: null,
+      stage: "needs_confirmed",
+      purchaseIntent: "high",
+      decisionMakers: ["李经理"],
+      nextActions: ["安排方案演示"],
+      owner: "王敏",
+    };
+    const evidence = Object.fromEntries(
+      Object.keys(fields).map((field) => [field, ["segment-canonical"]]),
+    );
+
+    const result = opportunitySuggestionSchema.safeParse({
+      operation: "UPDATE",
+      targetOpportunityId: "opp-1",
+      fields,
+      evidence,
+      confidence: "high",
+      reason: "形成完整商机摘要",
+    });
+
+    expect(result.success).toBe(true);
   });
 
   it("rejects an empty evidence list for a changed field", () => {
     const result = opportunitySuggestionSchema.safeParse({
       operation: "UPDATE",
       targetOpportunityId: "opp-1",
-      fields: { name: "华东扩容" },
-      evidence: { name: [] },
+      fields: { title: "华东扩容" },
+      evidence: { title: [] },
       confidence: "medium",
       reason: "客户确认扩容需求",
     });
@@ -63,18 +94,13 @@ describe("opportunitySuggestionSchema", () => {
     expect(result.success).toBe(false);
   });
 
-  it("requires evidence for every changed nested extension leaf", () => {
+  it("requires evidence for a changed nested extension leaf", () => {
     const result = opportunitySuggestionSchema.safeParse({
       operation: "UPDATE",
       targetOpportunityId: "opp-1",
       fields: {
         enterpriseSoftware: {
           deploymentMode: "私有化",
-          userCount: null,
-          subscriptionTerm: null,
-          integrations: null,
-          migration: null,
-          pocRequirement: null,
         },
       },
       evidence: { enterpriseSoftware: ["segment-4"] },
@@ -85,43 +111,69 @@ describe("opportunitySuggestionSchema", () => {
     expect(result.success).toBe(false);
   });
 
-  it("accepts leaf-path evidence for every nested extension value", () => {
+  it("accepts a single-leaf nested extension delta without clearing siblings", () => {
     const result = opportunitySuggestionSchema.safeParse({
       operation: "UPDATE",
       targetOpportunityId: "opp-1",
       fields: {
         equipmentProcurement: {
-          model: null,
-          specification: null,
           quantity: 20,
-          delivery: null,
-          installation: null,
-          warranty: null,
         },
       },
       evidence: {
-        "equipmentProcurement.model": ["segment-5"],
-        "equipmentProcurement.specification": ["segment-5"],
         "equipmentProcurement.quantity": ["segment-5"],
-        "equipmentProcurement.delivery": ["segment-5"],
-        "equipmentProcurement.installation": ["segment-5"],
-        "equipmentProcurement.warranty": ["segment-5"],
       },
       confidence: "high",
       reason: "客户确认设备数量，其余信息尚待确认",
     });
 
     expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.fields.equipmentProcurement).toEqual({ quantity: 20 });
+    }
+  });
+
+  it("rejects null as an extension delta so unrelated leaves cannot be cleared", () => {
+    const result = opportunitySuggestionSchema.safeParse({
+      operation: "UPDATE",
+      targetOpportunityId: "opp-1",
+      fields: { enterpriseSoftware: null },
+      evidence: {
+        "enterpriseSoftware.deploymentMode": ["segment-6"],
+        "enterpriseSoftware.userCount": ["segment-6"],
+        "enterpriseSoftware.subscriptionTerm": ["segment-6"],
+        "enterpriseSoftware.integrations": ["segment-6"],
+        "enterpriseSoftware.migration": ["segment-6"],
+        "enterpriseSoftware.pocRequirement": ["segment-6"],
+      },
+      confidence: "high",
+      reason: "不允许整体清空扩展字段",
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects whitespace-only evidence segment IDs", () => {
+    const result = opportunitySuggestionSchema.safeParse({
+      operation: "UPDATE",
+      targetOpportunityId: "opp-1",
+      fields: { stage: "needs_confirmed" },
+      evidence: { stage: ["   "] },
+      confidence: "high",
+      reason: "变更商机负责人",
+    });
+
+    expect(result.success).toBe(false);
   });
 
   it.each([
     {
-      fields: { name: "不应出现" },
+      fields: { title: "不应出现" },
       evidence: {},
     },
     {
       fields: {},
-      evidence: { name: ["segment-1"] },
+      evidence: { title: ["segment-1"] },
     },
   ])("rejects NOOP carrying fields or evidence", ({ fields, evidence }) => {
     const result = opportunitySuggestionSchema.safeParse({
@@ -140,13 +192,13 @@ describe("opportunitySuggestionSchema", () => {
     const result = opportunitySuggestionSchema.parse({
       operation: "UPDATE",
       targetOpportunityId: "opp-1",
-      fields: { expectedCloseDate: null },
-      evidence: { expectedCloseDate: ["segment-2"] },
+      fields: { purchaseTiming: null },
+      evidence: { purchaseTiming: ["segment-2"] },
       confidence: "low",
       reason: "客户表示时间尚未确定",
     });
 
-    expect(result.fields.expectedCloseDate).toBeNull();
+    expect(result.fields.purchaseTiming).toBeNull();
   });
 
   it("rejects unknown keys at the suggestion and nested field levels", () => {

@@ -41,6 +41,8 @@ const enterpriseSoftwareFieldsSchema = z
   })
   .strict();
 
+const enterpriseSoftwareDeltaSchema = enterpriseSoftwareFieldsSchema.partial();
+
 const equipmentProcurementFieldsSchema = z
   .object({
     model: z.string().nullable(),
@@ -52,50 +54,55 @@ const equipmentProcurementFieldsSchema = z
   })
   .strict();
 
+const equipmentProcurementDeltaSchema =
+  equipmentProcurementFieldsSchema.partial();
+
 const opportunityFieldsSchema = z
   .object({
-    name: z.string().nullable(),
-    customerName: z.string().nullable(),
-    contactName: z.string().nullable(),
-    contactRole: z.string().nullable(),
-    need: z.string().nullable(),
+    title: z.string().nullable(),
+    customerCompany: z.string().nullable(),
+    contactPerson: z.string().nullable(),
+    needSummary: z.string().nullable(),
+    productsServices: z.array(z.string()).nullable(),
     budget: budgetSchema.nullable(),
+    purchaseTiming: z.string().nullable(),
     stage: opportunityStageSchema.nullable(),
-    expectedCloseDate: z.string().nullable(),
-    nextStep: z.string().nullable(),
-    competitor: z.string().nullable(),
-    lossReason: z.string().nullable(),
-    enterpriseSoftware: enterpriseSoftwareFieldsSchema.nullable(),
-    equipmentProcurement: equipmentProcurementFieldsSchema.nullable(),
+    purchaseIntent: z.string().nullable(),
+    decisionMakers: z.array(z.string()).nullable(),
+    nextActions: z.array(z.string()).nullable(),
+    owner: z.string().nullable(),
+    enterpriseSoftware: enterpriseSoftwareDeltaSchema,
+    equipmentProcurement: equipmentProcurementDeltaSchema,
   })
   .partial()
   .strict();
 
 const evidenceSchema = z
   .object({
-    name: z.array(z.string().min(1)),
-    customerName: z.array(z.string().min(1)),
-    contactName: z.array(z.string().min(1)),
-    contactRole: z.array(z.string().min(1)),
-    need: z.array(z.string().min(1)),
-    budget: z.array(z.string().min(1)),
-    stage: z.array(z.string().min(1)),
-    expectedCloseDate: z.array(z.string().min(1)),
-    nextStep: z.array(z.string().min(1)),
-    competitor: z.array(z.string().min(1)),
-    lossReason: z.array(z.string().min(1)),
-    "enterpriseSoftware.deploymentMode": z.array(z.string().min(1)),
-    "enterpriseSoftware.userCount": z.array(z.string().min(1)),
-    "enterpriseSoftware.subscriptionTerm": z.array(z.string().min(1)),
-    "enterpriseSoftware.integrations": z.array(z.string().min(1)),
-    "enterpriseSoftware.migration": z.array(z.string().min(1)),
-    "enterpriseSoftware.pocRequirement": z.array(z.string().min(1)),
-    "equipmentProcurement.model": z.array(z.string().min(1)),
-    "equipmentProcurement.specification": z.array(z.string().min(1)),
-    "equipmentProcurement.quantity": z.array(z.string().min(1)),
-    "equipmentProcurement.delivery": z.array(z.string().min(1)),
-    "equipmentProcurement.installation": z.array(z.string().min(1)),
-    "equipmentProcurement.warranty": z.array(z.string().min(1)),
+    title: z.array(z.string().trim().min(1)),
+    customerCompany: z.array(z.string().trim().min(1)),
+    contactPerson: z.array(z.string().trim().min(1)),
+    needSummary: z.array(z.string().trim().min(1)),
+    productsServices: z.array(z.string().trim().min(1)),
+    budget: z.array(z.string().trim().min(1)),
+    purchaseTiming: z.array(z.string().trim().min(1)),
+    stage: z.array(z.string().trim().min(1)),
+    purchaseIntent: z.array(z.string().trim().min(1)),
+    decisionMakers: z.array(z.string().trim().min(1)),
+    nextActions: z.array(z.string().trim().min(1)),
+    owner: z.array(z.string().trim().min(1)),
+    "enterpriseSoftware.deploymentMode": z.array(z.string().trim().min(1)),
+    "enterpriseSoftware.userCount": z.array(z.string().trim().min(1)),
+    "enterpriseSoftware.subscriptionTerm": z.array(z.string().trim().min(1)),
+    "enterpriseSoftware.integrations": z.array(z.string().trim().min(1)),
+    "enterpriseSoftware.migration": z.array(z.string().trim().min(1)),
+    "enterpriseSoftware.pocRequirement": z.array(z.string().trim().min(1)),
+    "equipmentProcurement.model": z.array(z.string().trim().min(1)),
+    "equipmentProcurement.specification": z.array(z.string().trim().min(1)),
+    "equipmentProcurement.quantity": z.array(z.string().trim().min(1)),
+    "equipmentProcurement.delivery": z.array(z.string().trim().min(1)),
+    "equipmentProcurement.installation": z.array(z.string().trim().min(1)),
+    "equipmentProcurement.warranty": z.array(z.string().trim().min(1)),
   })
   .partial()
   .strict();
@@ -137,16 +144,7 @@ export const opportunitySuggestionSchema: z.ZodType<OpportunitySuggestion> = z
       (field): OpportunityFieldKey[] => {
         if (field === "enterpriseSoftware") {
           const value = suggestion.fields.enterpriseSoftware;
-          const leafFields = value
-            ? Object.keys(value)
-            : [
-                "deploymentMode",
-                "userCount",
-                "subscriptionTerm",
-                "integrations",
-                "migration",
-                "pocRequirement",
-              ];
+          const leafFields = Object.keys(value ?? {});
           return leafFields.map(
             (leaf) => `enterpriseSoftware.${leaf}` as OpportunityFieldKey,
           );
@@ -154,16 +152,7 @@ export const opportunitySuggestionSchema: z.ZodType<OpportunitySuggestion> = z
 
         if (field === "equipmentProcurement") {
           const value = suggestion.fields.equipmentProcurement;
-          const leafFields = value
-            ? Object.keys(value)
-            : [
-                "model",
-                "specification",
-                "quantity",
-                "delivery",
-                "installation",
-                "warranty",
-              ];
+          const leafFields = Object.keys(value ?? {});
           return leafFields.map(
             (leaf) => `equipmentProcurement.${leaf}` as OpportunityFieldKey,
           );
