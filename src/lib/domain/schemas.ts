@@ -1,6 +1,10 @@
 import { z } from "zod";
 
-import type { OpportunityFieldKey, OpportunitySuggestion } from "./types";
+import type {
+  OpportunityEvent,
+  OpportunityFieldKey,
+  OpportunitySuggestion,
+} from "./types";
 
 const confidenceSchema = z.enum(["high", "medium", "low"]);
 const opportunityOperationSchema = z.enum([
@@ -67,7 +71,7 @@ const opportunityFieldsSchema = z
     budget: budgetSchema.nullable(),
     purchaseTiming: z.string().nullable(),
     stage: opportunityStageSchema.nullable(),
-    purchaseIntent: z.string().nullable(),
+    purchaseIntent: confidenceSchema.nullable(),
     decisionMakers: z.array(z.string()).nullable(),
     nextActions: z.array(z.string()).nullable(),
     owner: z.string().nullable(),
@@ -106,6 +110,54 @@ const evidenceSchema = z
   })
   .partial()
   .strict();
+
+const opportunityFieldKeySchema = evidenceSchema.keyof();
+const eventAuditShape = {
+  id: z.string().trim().min(1),
+  opportunityId: z.string().trim().min(1),
+  evidenceSegmentIds: z.array(z.string().trim().min(1)),
+  actor: z.enum(["ai", "user", "system"]),
+  confidence: confidenceSchema.nullable(),
+  timestamp: z.string().trim().min(1),
+  oldValue: z.unknown().optional(),
+  newValue: z.unknown().optional(),
+};
+
+const fieldLevelOpportunityEventSchema = z
+  .object({
+    ...eventAuditShape,
+    type: z.enum([
+      "field_updated",
+      "manual_edit",
+      "field_locked",
+      "field_unlocked",
+      "review_required",
+      "review_cleared",
+    ]),
+    field: opportunityFieldKeySchema,
+  })
+  .strict();
+
+const opportunityLevelEventSchema = z
+  .object({
+    ...eventAuditShape,
+    type: z.enum([
+      "opportunity_created",
+      "duplicate_flagged",
+      "marked_lost",
+      "opportunities_merged",
+      "opportunity_split",
+      "ai_create_undone",
+      "sync_status_changed",
+    ]),
+  })
+  .strict();
+
+export const opportunityEventSchema: z.ZodType<OpportunityEvent> =
+  z.discriminatedUnion("type", [
+    fieldLevelOpportunityEventSchema,
+    opportunityLevelEventSchema,
+  ]);
 
 export const opportunitySuggestionSchema: z.ZodType<OpportunitySuggestion> = z
   .object({

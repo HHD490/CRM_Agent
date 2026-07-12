@@ -81,6 +81,19 @@ describe("opportunitySuggestionSchema", () => {
     expect(result.success).toBe(true);
   });
 
+  it("rejects purchase intent outside high, medium, and low", () => {
+    const result = opportunitySuggestionSchema.safeParse({
+      operation: "UPDATE",
+      targetOpportunityId: "opp-1",
+      fields: { purchaseIntent: "urgent" },
+      evidence: { purchaseIntent: ["segment-intent"] },
+      confidence: "high",
+      reason: "供应商输出了非标准购买意向",
+    });
+
+    expect(result.success).toBe(false);
+  });
+
   it("rejects an empty evidence list for a changed field", () => {
     const result = opportunitySuggestionSchema.safeParse({
       operation: "UPDATE",

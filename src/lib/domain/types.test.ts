@@ -4,6 +4,7 @@ import type {
   DomainPack,
   Opportunity,
   OpportunityEvent,
+  OpportunityFields,
   OpportunitySuggestion,
 } from "./types";
 
@@ -74,10 +75,10 @@ const suggestion: OpportunitySuggestion = {
   reason: "客户选择 SaaS",
 };
 
-const event: OpportunityEvent = {
+const fieldEvent: OpportunityEvent = {
   id: "event-1",
   opportunityId: "opp-1",
-  type: "FIELD_UPDATED",
+  type: "field_updated",
   field: "enterpriseSoftware.deploymentMode",
   oldValue: "私有化",
   newValue: "SaaS",
@@ -85,6 +86,62 @@ const event: OpportunityEvent = {
   actor: "ai",
   confidence: "high",
   timestamp: "2026-07-12T10:05:00.000Z",
+};
+
+const opportunityEvent: OpportunityEvent = {
+  id: "event-2",
+  opportunityId: "opp-1",
+  type: "opportunity_created",
+  newValue: opportunity.fields,
+  evidenceSegmentIds: ["segment-1"],
+  actor: "ai",
+  confidence: "high",
+  timestamp: "2026-07-12T10:00:00.000Z",
+};
+
+const allEventTypes: OpportunityEvent["type"][] = [
+  "opportunity_created",
+  "field_updated",
+  "duplicate_flagged",
+  "marked_lost",
+  "manual_edit",
+  "field_locked",
+  "field_unlocked",
+  "review_required",
+  "review_cleared",
+  "opportunities_merged",
+  "opportunity_split",
+  "ai_create_undone",
+  "sync_status_changed",
+];
+
+// @ts-expect-error field-level events require a field
+const missingFieldEvent: OpportunityEvent = {
+  id: "event-3",
+  opportunityId: "opp-1",
+  type: "field_locked",
+  evidenceSegmentIds: [],
+  actor: "user",
+  confidence: null,
+  timestamp: "2026-07-12T10:06:00.000Z",
+};
+
+const inventedFieldEvent: OpportunityEvent = {
+  id: "event-4",
+  opportunityId: "opp-1",
+  type: "opportunity_split",
+  // @ts-expect-error opportunity-level events must not invent a field
+  field: "title",
+  evidenceSegmentIds: [],
+  actor: "user",
+  confidence: null,
+  timestamp: "2026-07-12T10:07:00.000Z",
+};
+
+const invalidPurchaseIntent: OpportunityFields = {
+  ...opportunity.fields,
+  // @ts-expect-error purchase intent is a constrained confidence value
+  purchaseIntent: "urgent",
 };
 
 const enterprisePack: DomainPack<"enterprise_software"> = {
@@ -108,7 +165,12 @@ describe("domain type contracts", () => {
     expect(suggestion.fields.enterpriseSoftware).toEqual({
       deploymentMode: "SaaS",
     });
-    expect(event.evidenceSegmentIds).toEqual(["segment-1"]);
+    expect(fieldEvent.evidenceSegmentIds).toEqual(["segment-1"]);
+    expect(opportunityEvent.type).toBe("opportunity_created");
+    expect(allEventTypes).toHaveLength(13);
+    expect(missingFieldEvent.type).toBe("field_locked");
+    expect(inventedFieldEvent.type).toBe("opportunity_split");
+    expect(invalidPurchaseIntent.purchaseIntent).toBe("urgent");
     expect(enterprisePack.fields).toEqual(["deploymentMode", "userCount"]);
     expect(invalidEnterprisePack.fields).toEqual(["quantity"]);
   });

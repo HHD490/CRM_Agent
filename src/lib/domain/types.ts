@@ -65,7 +65,7 @@ export interface OpportunityFields {
   budget: Budget | null;
   purchaseTiming: string | null;
   stage: OpportunityStage | null;
-  purchaseIntent: string | null;
+  purchaseIntent: Confidence | null;
   decisionMakers: string[] | null;
   nextActions: string[] | null;
   owner: string | null;
@@ -125,22 +125,45 @@ export interface AnalysisResult {
   suggestions: OpportunitySuggestion[];
 }
 
-export interface OpportunityEvent {
+export type FieldLevelOpportunityEventType =
+  | "field_updated"
+  | "manual_edit"
+  | "field_locked"
+  | "field_unlocked"
+  | "review_required"
+  | "review_cleared";
+
+export type OpportunityLevelEventType =
+  | "opportunity_created"
+  | "duplicate_flagged"
+  | "marked_lost"
+  | "opportunities_merged"
+  | "opportunity_split"
+  | "ai_create_undone"
+  | "sync_status_changed";
+
+interface OpportunityEventAudit {
   id: string;
   opportunityId: string;
-  type:
-    | "FIELD_UPDATED"
-    | "FIELD_LOCKED"
-    | "FIELD_UNLOCKED"
-    | "FIELD_MARKED_FOR_REVIEW";
-  field: OpportunityFieldKey;
-  oldValue: unknown;
-  newValue: unknown;
   evidenceSegmentIds: string[];
   actor: "ai" | "user" | "system";
   confidence: Confidence | null;
   timestamp: string;
+  oldValue?: unknown;
+  newValue?: unknown;
 }
+
+export type OpportunityEvent = OpportunityEventAudit &
+  (
+    | {
+        type: FieldLevelOpportunityEventType;
+        field: OpportunityFieldKey;
+      }
+    | {
+        type: OpportunityLevelEventType;
+        field?: never;
+      }
+  );
 
 export type DomainPackField<Id extends DomainId> =
   Id extends "enterprise_software"
