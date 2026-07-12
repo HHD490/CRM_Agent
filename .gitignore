@@ -1,2 +1,8 @@
 .superpowers/
 .worktrees/
+.next/
+node_modules/
+data/
+test-results/
+playwright-report/
+.env
