@@ -1,6 +1,7 @@
 .superpowers/
 .worktrees/
 .next/
+*.tsbuildinfo
 node_modules/
 data/
 test-results/
