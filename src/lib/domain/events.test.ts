@@ -27,6 +27,8 @@ const opportunityLevelEventTypes = [
   "opportunities_merged",
   "opportunity_split",
   "ai_create_undone",
+  "ai_evidence_retracted",
+  "domain_reclassified",
   "sync_status_changed",
 ] as const;
 

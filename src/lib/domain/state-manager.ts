@@ -40,6 +40,7 @@ interface TransitionDependencies {
 export interface ApplySuggestionInput extends TransitionDependencies {
   suggestion: OpportunitySuggestion;
   suppressedEvidenceSegmentIds?: string[];
+  effectiveDomain?: DomainId;
 }
 
 export interface ApplyManualEditInput extends TransitionDependencies {
@@ -380,7 +381,7 @@ function createFromSuggestion(
   const opportunityId = input.idFactory();
   const created: Opportunity = {
     id: opportunityId,
-    domain: inferDomain(changes),
+    domain: input.effectiveDomain ?? inferDomain(changes),
     fields,
     fieldConfidence,
     fieldLocks: {},

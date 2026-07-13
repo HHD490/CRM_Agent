@@ -112,6 +112,8 @@ const allEventTypes: OpportunityEvent["type"][] = [
   "opportunities_merged",
   "opportunity_split",
   "ai_create_undone",
+  "ai_evidence_retracted",
+  "domain_reclassified",
   "sync_status_changed",
 ];
 
@@ -167,7 +169,7 @@ describe("domain type contracts", () => {
     });
     expect(fieldEvent.evidenceSegmentIds).toEqual(["segment-1"]);
     expect(opportunityEvent.type).toBe("opportunity_created");
-    expect(allEventTypes).toHaveLength(13);
+    expect(allEventTypes).toHaveLength(15);
     expect(missingFieldEvent.type).toBe("field_locked");
     expect(inventedFieldEvent.type).toBe("opportunity_split");
     expect(invalidPurchaseIntent.purchaseIntent).toBe("urgent");

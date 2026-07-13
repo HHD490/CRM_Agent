@@ -51,6 +51,8 @@ function eventField(event: OpportunityEvent): OpportunityFieldKey | null {
 
 function describeEvent(event: OpportunityEvent): string {
   if (event.type === "opportunity_created") return "AI 根据客户原话新建商机";
+  if (event.type === "ai_evidence_retracted") return "说话人纠正后撤销失效 AI 商机";
+  if (event.type === "domain_reclassified") return "按会话领域重新归类商机";
   if (event.type === "field_updated" && event.field) {
     return `${event.field}：${displayValue(event.oldValue)} → ${displayValue(event.newValue)}`;
   }

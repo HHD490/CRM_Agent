@@ -76,6 +76,8 @@ function eventDescription(item: OpportunityLibraryItem, event: OpportunityLibrar
   if (event.type === "opportunities_merged") return "人工合并商机并保留双方历史";
   if (event.type === "opportunity_split") return "人工拆分商机并保留来源历史";
   if (event.type === "ai_create_undone") return "人工撤销 AI 新建并抑制原证据";
+  if (event.type === "ai_evidence_retracted") return "说话人纠正后撤销失效 AI 商机";
+  if (event.type === "domain_reclassified") return "按会话领域重新归类商机";
   if (event.type === "sync_status_changed") return "记录模拟 CRM 同步状态";
   return `${item.fields.title ?? item.id}：${event.type}`;
 }

@@ -541,6 +541,64 @@ describe.sequential("session and opportunity API routes", () => {
     });
   });
 
+  it("serializes a manual domain update behind an in-flight segment analysis", async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const contexts: Parameters<OpportunityAnalyzer["analyze"]>[0][] = [];
+    const analyze = vi.fn(async (context: Parameters<OpportunityAnalyzer["analyze"]>[0]) => {
+      contexts.push(context);
+      if (contexts.length === 1) await firstGate;
+      return {
+        detectedDomain: "enterprise_software" as const,
+        rollingSummary: contexts.length === 1 ? "first" : "reconciled",
+        suggestions: [],
+      };
+    });
+    const runtime = testRuntime({ analyze });
+    runtime.repositories.sessions.create({
+      id: "session-1", sourceType: "replay", title: "Replay", domain: "general",
+      domainMode: "auto", status: "active", speakerMap: { "speaker-1": "customer" },
+      rollingSummary: "", audioPath: null, createdAt: now, endedAt: null,
+    });
+
+    await inRuntime(runtime, async () => {
+      const segmentResponse = postSegment(
+        request("/api/sessions/session-1/segments", "POST", segment()),
+        params("sessionId", "session-1"),
+      );
+      await vi.waitFor(() => expect(analyze).toHaveBeenCalledTimes(1));
+      const patchResponse = patchSession(
+        request("/api/sessions/session-1", "PATCH", {
+          domain: "equipment_procurement",
+          domainMode: "manual",
+        }),
+        params("sessionId", "session-1"),
+      );
+
+      for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      const domainWhileAnalysisBlocked = runtime.repositories.sessions.get("session-1")?.domain;
+      releaseFirst();
+      const [segmentResult, patchResult] = await Promise.all([
+        segmentResponse,
+        patchResponse,
+      ]);
+
+      expect(segmentResult.status).toBe(200);
+      expect(patchResult.status).toBe(200);
+      expect(domainWhileAnalysisBlocked).toBe("general");
+      expect(await patchResult.json()).toMatchObject({
+        domain: "equipment_procurement",
+        domainMode: "manual",
+      });
+      expect(contexts).toHaveLength(2);
+      expect(contexts[1]).toMatchObject({
+        domainMode: "manual",
+        domainPack: { id: "equipment_procurement" },
+        rollingSummary: "first",
+      });
+    });
+  });
+
   it("reconciles after speaker or effective domain changes and supports explicit reconcile", async () => {
     const analyze = vi.fn(async () => ({ detectedDomain: "general" as const, rollingSummary: "done", suggestions: [] }));
     const runtime = testRuntime({ analyze });

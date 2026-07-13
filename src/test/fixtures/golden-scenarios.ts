@@ -297,6 +297,10 @@ const independentCrmOpportunity = expectedOpportunity({
   domain: "enterprise_software",
   fields: independentCrmFields,
 });
+const independentCrmReclassifiedOpportunity = {
+  ...independentCrmOpportunity,
+  domain: "equipment_procurement" as const,
+};
 const independentServerOpportunity = expectedOpportunity({
   id: "independent-opportunity-server",
   domain: "equipment_procurement",
@@ -459,13 +463,14 @@ export const goldenScenarioFixtures = deepFreeze({
     generatedIds: [
       "independent-opportunity-crm", "independent-event-01-crm",
       "independent-opportunity-server", "independent-event-02-server",
+      "independent-event-03-domain-crm",
     ],
     speakerMap: { customer: "customer" },
     domain: "equipment_procurement",
     expectedProjection: {
       domain: "equipment_procurement",
       opportunityCountsAfterEachSegment: [1, 2],
-      opportunities: [independentCrmOpportunity, independentServerOpportunity],
+      opportunities: [independentCrmReclassifiedOpportunity, independentServerOpportunity],
       events: [
         createEvent({
           id: "independent-event-01-crm",
@@ -477,6 +482,17 @@ export const goldenScenarioFixtures = deepFreeze({
           opportunity: independentServerOpportunity,
           evidenceSegmentIds: ["independent-server"],
         }),
+        {
+          id: "independent-event-03-domain-crm",
+          opportunityId: independentCrmOpportunity.id,
+          type: "domain_reclassified",
+          evidenceSegmentIds: [],
+          actor: "system",
+          confidence: null,
+          timestamp: now,
+          oldValue: "enterprise_software",
+          newValue: "equipment_procurement",
+        },
       ],
     },
   }),

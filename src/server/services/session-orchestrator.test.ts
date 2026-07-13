@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import { buildAnalysisContext } from "@/lib/domain/context";
 import { DOMAIN_PACKS } from "@/lib/domain/domain-packs";
+import { applyManualEdit } from "@/lib/domain/state-manager";
 import type {
   AnalysisResult,
   OpportunitySuggestion,
@@ -99,6 +100,12 @@ function rawDatabase(database: ReturnType<typeof createTestDatabase>) {
   return (database as typeof database & {
     $client: { exec(sql: string): void };
   }).$client;
+}
+
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  const promise = new Promise<Value>((next) => { resolve = next; });
+  return { promise, resolve };
 }
 
 it("creates one opportunity then updates it when the budget changes", async () => {
@@ -225,6 +232,73 @@ it("persists a final segment before analysis and updates auto domain and capped 
   );
 });
 
+it("serializes distinct segment analyses so a slower earlier mutation commits first", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  const firstResult = deferred<AnalysisResult>();
+  const contexts: AnalysisContext[] = [];
+  const analyze = vi.fn(async (context: AnalysisContext) => {
+    contexts.push(context);
+    if (contexts.length === 1) return firstResult.promise;
+    return noopResult({
+      rollingSummary: "second committed",
+      suggestions: context.currentOpportunities.length > 0 ? [{
+        operation: "UPDATE",
+        targetOpportunityId: "opportunity-1",
+        fields: { needSummary: "second saw first" },
+        evidence: { needSummary: ["segment-2"] },
+        confidence: "high",
+        reason: "ordered second mutation",
+      }] : [],
+    });
+  });
+  const ids = ["opportunity-1", "event-create", "event-update"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+
+  const first = orchestrator.acceptFinalSegment(
+    "session-1",
+    makeSegment("segment-1", 1_000),
+  );
+  await vi.waitFor(() => expect(analyze).toHaveBeenCalledTimes(1));
+  const second = orchestrator.acceptFinalSegment(
+    "session-1",
+    makeSegment("segment-2", 2_000),
+  );
+  await Promise.resolve();
+
+  const callsBeforeFirstReleased = analyze.mock.calls.length;
+  firstResult.resolve(noopResult({
+    rollingSummary: "first committed",
+    suggestions: [createSuggestion({ title: "First" }, "segment-1")],
+  }));
+  await Promise.all([first, second]);
+
+  expect(callsBeforeFirstReleased).toBe(1);
+  expect(contexts).toHaveLength(2);
+  expect(contexts[1]?.rollingSummary).toBe("first committed");
+  expect(contexts[1]?.currentOpportunities).toEqual([
+    expect.objectContaining({
+      id: "opportunity-1",
+      fields: expect.objectContaining({ title: "First" }),
+    }),
+  ]);
+  expect(repositories.opportunities.get("opportunity-1")).toMatchObject({
+    fields: expect.objectContaining({
+      title: "First",
+      needSummary: "second saw first",
+    }),
+  });
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
+    "event-create",
+    "event-update",
+  ]);
+});
+
 it("keeps a manually selected domain", async () => {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create(
@@ -245,6 +319,123 @@ it("keeps a manually selected domain", async () => {
   await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000));
 
   expect(repositories.sessions.get("session-1")?.domain).toBe("equipment_procurement");
+});
+
+it("uses the detected session domain for a common-field-only CREATE", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  const ids = ["opportunity-1", "event-create"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze: async () => noopResult({
+      detectedDomain: "enterprise_software",
+      suggestions: [createSuggestion({ title: "Common-only CRM" }, "segment-1")],
+    }) },
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+
+  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000));
+
+  expect(repositories.sessions.get("session-1")?.domain).toBe("enterprise_software");
+  expect(repositories.opportunities.get("opportunity-1")?.domain).toBe("enterprise_software");
+});
+
+it("reclassifies existing opportunities on a manual domain override even when analysis is NOOP", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  let call = 0;
+  const analyze = vi.fn(async () => {
+    call += 1;
+    return call === 1
+      ? noopResult({
+          detectedDomain: "enterprise_software",
+          suggestions: [createSuggestion({ title: "CRM" }, "segment-1")],
+        })
+      : noopResult({
+          detectedDomain: "enterprise_software",
+          suggestions: [{
+            operation: "NOOP",
+            targetOpportunityId: null,
+            fields: {},
+            evidence: {},
+            confidence: "high",
+            reason: "manual domain only",
+          }],
+        });
+  });
+  const ids = ["opportunity-1", "event-create", "event-domain"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000));
+
+  await orchestrator.updateConfiguration("session-1", {
+    domain: "equipment_procurement",
+    domainMode: "manual",
+  });
+
+  expect(repositories.opportunities.get("opportunity-1")?.domain).toBe("equipment_procurement");
+  expect(repositories.events.listByOpportunity("opportunity-1")).toEqual([
+    expect.objectContaining({ type: "opportunity_created" }),
+    expect.objectContaining({
+      id: "event-domain",
+      type: "domain_reclassified",
+      actor: "system",
+      oldValue: "enterprise_software",
+      newValue: "equipment_procurement",
+    }),
+  ]);
+});
+
+it("reclassifies existing opportunities on auto reconciliation even when analysis is NOOP", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  let call = 0;
+  const analyze = vi.fn(async () => {
+    call += 1;
+    return call === 1
+      ? noopResult({
+          detectedDomain: "enterprise_software",
+          suggestions: [createSuggestion({ title: "Cross-domain" }, "segment-1")],
+        })
+      : noopResult({
+          detectedDomain: "equipment_procurement",
+          suggestions: [{
+            operation: "NOOP",
+            targetOpportunityId: null,
+            fields: {},
+            evidence: {},
+            confidence: "high",
+            reason: "domain changed on full reconciliation",
+          }],
+        });
+  });
+  const ids = ["opportunity-1", "event-create", "event-domain"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000));
+
+  await orchestrator.reconcile("session-1");
+
+  expect(repositories.sessions.get("session-1")?.domain).toBe("equipment_procurement");
+  expect(repositories.opportunities.get("opportunity-1")?.domain).toBe("equipment_procurement");
+  expect(repositories.events.listByOpportunity("opportunity-1")).toEqual([
+    expect.objectContaining({ type: "opportunity_created" }),
+    expect.objectContaining({
+      id: "event-domain",
+      type: "domain_reclassified",
+      oldValue: "enterprise_software",
+      newValue: "equipment_procurement",
+    }),
+  ]);
 });
 
 it("persists domain and summary but ignores suggestions until a customer is mapped", async () => {
@@ -457,6 +648,170 @@ it("reconciles with every final segment after a customer mapping is added", asyn
   await orchestrator.reconcile("session-1");
 
   expect(analyze).toHaveBeenCalledOnce();
+});
+
+it("retracts an AI opportunity when customer evidence is remapped to sales", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(
+    makeSession("session-1", { speakerMap: { buyer: "customer" } }),
+  );
+  const contexts: AnalysisContext[] = [];
+  const analyze = vi.fn(async (context: AnalysisContext) => {
+    contexts.push(context);
+    return contexts.length === 1
+      ? noopResult({
+          suggestions: [createSuggestion({ title: "Invalid customer signal" }, "segment-invalid")],
+        })
+      : noopResult({ suggestions: [{
+          operation: "NOOP",
+          targetOpportunityId: null,
+          fields: {},
+          evidence: {},
+          confidence: "high",
+          reason: "role correction leaves no customer opportunity",
+        }] });
+  });
+  const ids = ["opportunity-1", "event-create", "event-retracted"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T03:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+  await orchestrator.acceptFinalSegment(
+    "session-1",
+    makeSegment("segment-invalid", 1_000, { speaker: "buyer" }),
+  );
+  expect(repositories.opportunities.listBySession("session-1")).toHaveLength(1);
+
+  await orchestrator.updateConfiguration("session-1", {
+    speakerMap: { buyer: "sales" },
+  });
+
+  expect(contexts[1]?.currentOpportunities).toEqual([]);
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
+  expect(repositories.events.listBySession("session-1")).toEqual([
+    expect.objectContaining({ id: "event-create", type: "opportunity_created" }),
+    expect.objectContaining({
+      id: "event-retracted",
+      type: "ai_evidence_retracted",
+      actor: "system",
+      evidenceSegmentIds: ["segment-invalid"],
+      oldValue: expect.objectContaining({ id: "opportunity-1" }),
+      newValue: null,
+    }),
+  ]);
+});
+
+it("clears only AI fields whose customer evidence became unknown and keeps manual locks", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(
+    makeSession("session-1", {
+      speakerMap: { valid_buyer: "customer", mistaken_buyer: "customer" },
+    }),
+  );
+  const contexts: AnalysisContext[] = [];
+  const budget = {
+    raw: "50万",
+    amountMin: 500_000,
+    amountMax: null,
+    currency: "CNY",
+  };
+  const analyze = vi.fn(async (context: AnalysisContext) => {
+    contexts.push(context);
+    if (contexts.length === 1) {
+      return noopResult({
+        suggestions: [createSuggestion({ title: "Valid title" }, "segment-valid")],
+      });
+    }
+    if (contexts.length === 2) {
+      return noopResult({ suggestions: [{
+        operation: "UPDATE",
+        targetOpportunityId: "opportunity-1",
+        fields: { budget },
+        evidence: { budget: ["segment-invalid"] },
+        confidence: "high",
+        reason: "mistaken buyer budget",
+      }] });
+    }
+    return noopResult({ suggestions: [{
+      operation: "NOOP",
+      targetOpportunityId: null,
+      fields: {},
+      evidence: {},
+      confidence: "high",
+      reason: "role correction reconciled",
+    }] });
+  });
+  const ids = ["opportunity-1", "event-create", "event-budget", "event-budget-retracted"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T03:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+  await orchestrator.acceptFinalSegment(
+    "session-1",
+    makeSegment("segment-valid", 1_000, { speaker: "valid_buyer" }),
+  );
+  await orchestrator.acceptFinalSegment(
+    "session-1",
+    makeSegment("segment-invalid", 2_000, { speaker: "mistaken_buyer" }),
+  );
+  const manual = applyManualEdit({
+    opportunities: repositories.opportunities.listBySession("session-1"),
+    opportunityId: "opportunity-1",
+    fields: { owner: "演示销售" },
+    actor: "user",
+    now: "2026-07-13T03:01:00.000Z",
+    idFactory: (() => {
+      const manualIds = ["event-owner-manual", "event-owner-lock"];
+      return () => manualIds.shift() ?? "unexpected-manual";
+    })(),
+    existingEventIds: repositories.events.idsBySession("session-1"),
+  });
+  repositories.saveTransition("session-1", manual);
+
+  await orchestrator.updateConfiguration("session-1", {
+    speakerMap: { valid_buyer: "customer", mistaken_buyer: "unknown" },
+  });
+
+  expect(contexts[2]?.currentOpportunities).toEqual([
+    expect.objectContaining({
+      fields: expect.objectContaining({
+        title: "Valid title",
+        budget: null,
+        owner: "演示销售",
+      }),
+      fieldLocks: expect.objectContaining({ owner: true }),
+    }),
+  ]);
+  expect(repositories.opportunities.get("opportunity-1")).toMatchObject({
+    fields: expect.objectContaining({
+      title: "Valid title",
+      budget: null,
+      owner: "演示销售",
+    }),
+    fieldLocks: expect.objectContaining({ owner: true }),
+  });
+  expect(repositories.events.listByOpportunity("opportunity-1")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "event-budget-retracted",
+        type: "field_updated",
+        field: "budget",
+        actor: "system",
+        evidenceSegmentIds: ["segment-invalid"],
+        oldValue: budget,
+        newValue: null,
+      }),
+      expect.objectContaining({
+        id: "event-owner-manual",
+        type: "manual_edit",
+        field: "owner",
+      }),
+    ]),
+  );
 });
 
 it("passes suppression and existing event IDs into every transition", async () => {
@@ -924,7 +1279,12 @@ it("atomically commits reconciliation domain, summary, transition, and completio
       }],
     });
   });
-  const eventIds = ["event-failed-attempt", "event-retry"];
+  const eventIds = [
+    "event-domain-failed",
+    "event-update-failed",
+    "event-domain-retry",
+    "event-update-retry",
+  ];
   const orchestrator = new SessionOrchestrator({
     repositories,
     analyzer: { analyze },
@@ -964,7 +1324,8 @@ it("atomically commits reconciliation domain, summary, transition, and completio
   });
   expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
     "event-seed",
-    "event-retry",
+    "event-domain-retry",
+    "event-update-retry",
   ]);
   expect(analyze).toHaveBeenCalledTimes(2);
 });
