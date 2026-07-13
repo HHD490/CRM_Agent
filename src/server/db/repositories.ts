@@ -72,6 +72,15 @@ export type InsertOrGetSegmentResult = {
   kind: "inserted" | "existing" | "conflict";
   segment: TranscriptSegmentRecord;
 };
+export type AnalysisCompletion =
+  | { kind: "segment"; segmentId: string }
+  | { kind: "reconciliation" };
+export interface AnalysisCommit {
+  domain?: DomainId;
+  rollingSummary: string;
+  transition: TransitionResult;
+  completion: AnalysisCompletion;
+}
 export interface SessionAnalysisInput {
   domain: DomainId;
   domainMode: "auto" | "manual";
@@ -80,6 +89,8 @@ export interface SessionAnalysisInput {
   opportunities: OpportunityProjection[];
   suppressedEvidenceIds: string[];
 }
+
+type AppTransaction = Parameters<Parameters<AppDatabase["transaction"]>[0]>[0];
 
 function parseJson(value: string): unknown {
   return JSON.parse(value) as unknown;
@@ -419,89 +430,103 @@ export function createRepositories(database: AppDatabase) {
     },
   };
 
-  function saveTransition(sessionId: string, transition: TransitionResult): void {
+  function persistTransition(
+    tx: AppTransaction,
+    sessionId: string,
+    transition: TransitionResult,
+  ): void {
     const activeOpportunities = transition.opportunities.map(parseOpportunityInput);
     const newEvents = transition.events.map((value) => opportunityEventSchema.parse(value));
 
-    database.transaction((tx) => {
-      const preTransitionIds = new Set(
-        tx
-          .select({ id: opportunities.id })
-          .from(opportunities)
-          .where(eq(opportunities.sessionId, sessionId))
-          .all()
-          .map(({ id }) => id),
-      );
-      const priorEventIds = new Set(
-        tx
-          .select({ opportunityId: opportunityEvents.opportunityId })
-          .from(opportunityEvents)
-          .where(eq(opportunityEvents.sessionId, sessionId))
-          .all()
-          .map(({ opportunityId }) => opportunityId),
-      );
-      const activeIds = new Set(activeOpportunities.map(({ id }) => id));
+    const preTransitionIds = new Set(
+      tx
+        .select({ id: opportunities.id })
+        .from(opportunities)
+        .where(eq(opportunities.sessionId, sessionId))
+        .all()
+        .map(({ id }) => id),
+    );
+    const priorEventIds = new Set(
+      tx
+        .select({ opportunityId: opportunityEvents.opportunityId })
+        .from(opportunityEvents)
+        .where(eq(opportunityEvents.sessionId, sessionId))
+        .all()
+        .map(({ opportunityId }) => opportunityId),
+    );
+    const activeIds = new Set(activeOpportunities.map(({ id }) => id));
 
-      for (const opportunity of activeOpportunities) {
-        const currentOwner = tx
-          .select({ sessionId: opportunities.sessionId })
-          .from(opportunities)
-          .where(eq(opportunities.id, opportunity.id))
-          .get();
-        const historicalOwners = tx
-          .select({ sessionId: opportunityEvents.sessionId })
-          .from(opportunityEvents)
-          .where(eq(opportunityEvents.opportunityId, opportunity.id))
-          .all();
-        if (
-          (currentOwner && currentOwner.sessionId !== sessionId) ||
-          historicalOwners.some((owner) => owner.sessionId !== sessionId)
-        ) {
-          throw new Error(`opportunity ownership conflict: ${opportunity.id}`);
-        }
+    for (const opportunity of activeOpportunities) {
+      const currentOwner = tx
+        .select({ sessionId: opportunities.sessionId })
+        .from(opportunities)
+        .where(eq(opportunities.id, opportunity.id))
+        .get();
+      const historicalOwners = tx
+        .select({ sessionId: opportunityEvents.sessionId })
+        .from(opportunityEvents)
+        .where(eq(opportunityEvents.opportunityId, opportunity.id))
+        .all();
+      if (
+        (currentOwner && currentOwner.sessionId !== sessionId) ||
+        historicalOwners.some((owner) => owner.sessionId !== sessionId)
+      ) {
+        throw new Error(`opportunity ownership conflict: ${opportunity.id}`);
       }
+    }
 
-      for (const event of newEvents) {
-        const currentOwner = tx
-          .select({ sessionId: opportunities.sessionId })
-          .from(opportunities)
-          .where(eq(opportunities.id, event.opportunityId))
-          .get();
-        const historicalOwners = tx
-          .select({ sessionId: opportunityEvents.sessionId })
-          .from(opportunityEvents)
-          .where(eq(opportunityEvents.opportunityId, event.opportunityId))
-          .all();
-        const associatedWithTarget =
-          activeIds.has(event.opportunityId) ||
-          preTransitionIds.has(event.opportunityId) ||
-          priorEventIds.has(event.opportunityId);
-        if (
-          !associatedWithTarget ||
-          (currentOwner && currentOwner.sessionId !== sessionId) ||
-          historicalOwners.some((owner) => owner.sessionId !== sessionId)
-        ) {
-          throw new Error(`event opportunity ownership conflict: ${event.opportunityId}`);
-        }
+    for (const event of newEvents) {
+      const currentOwner = tx
+        .select({ sessionId: opportunities.sessionId })
+        .from(opportunities)
+        .where(eq(opportunities.id, event.opportunityId))
+        .get();
+      const historicalOwners = tx
+        .select({ sessionId: opportunityEvents.sessionId })
+        .from(opportunityEvents)
+        .where(eq(opportunityEvents.opportunityId, event.opportunityId))
+        .all();
+      const associatedWithTarget =
+        activeIds.has(event.opportunityId) ||
+        preTransitionIds.has(event.opportunityId) ||
+        priorEventIds.has(event.opportunityId);
+      if (
+        !associatedWithTarget ||
+        (currentOwner && currentOwner.sessionId !== sessionId) ||
+        historicalOwners.some((owner) => owner.sessionId !== sessionId)
+      ) {
+        throw new Error(`event opportunity ownership conflict: ${event.opportunityId}`);
       }
+    }
 
-      const duplicateIds = new Set(
-        newEvents
-          .filter(({ type }) => type === "duplicate_flagged")
-          .map(({ opportunityId }) => opportunityId),
-      );
+    const duplicateIds = new Set(
+      newEvents
+        .filter(({ type }) => type === "duplicate_flagged")
+        .map(({ opportunityId }) => opportunityId),
+    );
 
-      for (const opportunity of activeOpportunities) {
-        const existing = tx
-          .select({ possibleDuplicate: opportunities.possibleDuplicate })
-          .from(opportunities)
-          .where(eq(opportunities.id, opportunity.id))
-          .get();
-        const possibleDuplicate =
-          duplicateIds.has(opportunity.id) || existing?.possibleDuplicate === true;
-        tx.insert(opportunities)
-          .values({
-            id: opportunity.id,
+    for (const opportunity of activeOpportunities) {
+      const existing = tx
+        .select({ possibleDuplicate: opportunities.possibleDuplicate })
+        .from(opportunities)
+        .where(eq(opportunities.id, opportunity.id))
+        .get();
+      const possibleDuplicate =
+        duplicateIds.has(opportunity.id) || existing?.possibleDuplicate === true;
+      tx.insert(opportunities)
+        .values({
+          id: opportunity.id,
+          sessionId,
+          status: statusOf(opportunity),
+          domain: opportunity.domain,
+          possibleDuplicate,
+          snapshotJson: JSON.stringify(opportunity),
+          createdAt: opportunity.createdAt,
+          updatedAt: opportunity.updatedAt,
+        })
+        .onConflictDoUpdate({
+          target: opportunities.id,
+          set: {
             sessionId,
             status: statusOf(opportunity),
             domain: opportunity.domain,
@@ -509,51 +534,77 @@ export function createRepositories(database: AppDatabase) {
             snapshotJson: JSON.stringify(opportunity),
             createdAt: opportunity.createdAt,
             updatedAt: opportunity.updatedAt,
-          })
-          .onConflictDoUpdate({
-            target: opportunities.id,
-            set: {
-              sessionId,
-              status: statusOf(opportunity),
-              domain: opportunity.domain,
-              possibleDuplicate,
-              snapshotJson: JSON.stringify(opportunity),
-              createdAt: opportunity.createdAt,
-              updatedAt: opportunity.updatedAt,
-            },
-          })
-          .run();
-      }
-
-      const activeIdList = [...activeIds];
-      tx.delete(opportunities)
-        .where(
-          activeIdList.length === 0
-            ? eq(opportunities.sessionId, sessionId)
-            : and(
-                eq(opportunities.sessionId, sessionId),
-                notInArray(opportunities.id, activeIdList),
-              ),
-        )
+          },
+        })
         .run();
+    }
 
-      for (const segmentId of new Set(transition.suppressedEvidenceSegmentIds)) {
-        tx.insert(suppressedEvidence)
-          .values({ sessionId, segmentId })
-          .onConflictDoNothing()
+    const activeIdList = [...activeIds];
+    tx.delete(opportunities)
+      .where(
+        activeIdList.length === 0
+          ? eq(opportunities.sessionId, sessionId)
+          : and(
+              eq(opportunities.sessionId, sessionId),
+              notInArray(opportunities.id, activeIdList),
+            ),
+      )
+      .run();
+
+    for (const segmentId of new Set(transition.suppressedEvidenceSegmentIds)) {
+      tx.insert(suppressedEvidence)
+        .values({ sessionId, segmentId })
+        .onConflictDoNothing()
+        .run();
+    }
+
+    for (const event of newEvents) {
+      tx.insert(opportunityEvents)
+        .values({
+          id: event.id,
+          sessionId,
+          opportunityId: event.opportunityId,
+          type: event.type,
+          timestamp: event.timestamp,
+          eventJson: JSON.stringify(event),
+        })
+        .run();
+    }
+  }
+
+  function saveTransition(sessionId: string, transition: TransitionResult): void {
+    database.transaction((tx) => {
+      persistTransition(tx, sessionId, transition);
+    });
+  }
+
+  function commitAnalysis(sessionId: string, commit: AnalysisCommit): void {
+    const rollingSummary = z.string().parse(commit.rollingSummary);
+    const domain = commit.domain === undefined ? undefined : domainSchema.parse(commit.domain);
+    database.transaction((tx) => {
+      tx.update(sessions)
+        .set(domain === undefined ? { rollingSummary } : { domain, rollingSummary })
+        .where(eq(sessions.id, sessionId))
+        .run();
+      persistTransition(tx, sessionId, commit.transition);
+      if (commit.completion.kind === "segment") {
+        const result = tx
+          .update(transcriptSegments)
+          .set({ analysisStatus: "completed" })
+          .where(
+            and(
+              eq(transcriptSegments.id, commit.completion.segmentId),
+              eq(transcriptSegments.sessionId, sessionId),
+            ),
+          )
           .run();
-      }
-
-      for (const event of newEvents) {
-        tx.insert(opportunityEvents)
-          .values({
-            id: event.id,
-            sessionId,
-            opportunityId: event.opportunityId,
-            type: event.type,
-            timestamp: event.timestamp,
-            eventJson: JSON.stringify(event),
-          })
+        if (result.changes !== 1) {
+          throw new Error(`Segment not found: ${commit.completion.segmentId}`);
+        }
+      } else {
+        tx.update(sessions)
+          .set({ reconciliationRequired: false })
+          .where(eq(sessions.id, sessionId))
           .run();
       }
     });
@@ -567,6 +618,7 @@ export function createRepositories(database: AppDatabase) {
     suppressedEvidence: suppressedEvidenceRepository,
     sync: syncRepository,
     saveTransition,
+    commitAnalysis,
   };
 }
 

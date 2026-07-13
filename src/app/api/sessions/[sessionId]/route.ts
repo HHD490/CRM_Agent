@@ -39,7 +39,6 @@ export async function PATCH(request: Request, context: RouteContext): Promise<Re
     }
     if (reconciliationRequired) {
       await app.orchestrator.reconcile(sessionId);
-      app.repositories.sessions.setReconciliationRequired(sessionId, false);
     }
     return Response.json(sessionProjection(app, sessionId));
   });

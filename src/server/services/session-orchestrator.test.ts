@@ -95,6 +95,12 @@ function createSuggestion(
   };
 }
 
+function rawDatabase(database: ReturnType<typeof createTestDatabase>) {
+  return (database as typeof database & {
+    $client: { exec(sql: string): void };
+  }).$client;
+}
+
 it("creates one opportunity then updates it when the budget changes", async () => {
   const orchestrator = createReplayOrchestrator("enterprise_budget_change");
   orchestrator.repositories.sessions.create(makeSession());
@@ -284,7 +290,7 @@ it("applies multiple suggestions sequentially against freshly persisted state", 
     },
   ];
   const generated = ["opportunity-1", "event-create", "event-update"];
-  const saveTransition = vi.spyOn(repositories, "saveTransition");
+  const commitAnalysis = vi.spyOn(repositories, "commitAnalysis");
   const orchestrator = new SessionOrchestrator({
     repositories,
     analyzer: new ReplayOpportunityAnalyzer({
@@ -306,7 +312,7 @@ it("applies multiple suggestions sequentially against freshly persisted state", 
     "event-create",
     "event-update",
   ]);
-  expect(saveTransition).toHaveBeenCalledOnce();
+  expect(commitAnalysis).toHaveBeenCalledOnce();
 });
 
 it("persists none of a suggestion batch when a later target is rejected", async () => {
@@ -382,7 +388,7 @@ it("continues after a policy rejection and commits a later valid suggestion", as
     rejected: [],
     suppressedEvidenceSegmentIds: ["segment-suppressed"],
   });
-  const saveTransition = vi.spyOn(repositories, "saveTransition");
+  const commitAnalysis = vi.spyOn(repositories, "commitAnalysis");
   const ids = ["opportunity-valid", "event-valid"];
   const orchestrator = new SessionOrchestrator({
     repositories,
@@ -410,11 +416,13 @@ it("continues after a policy rejection and commits a later valid suggestion", as
   expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
     "event-valid",
   ]);
-  expect(saveTransition).toHaveBeenCalledOnce();
-  expect(saveTransition).toHaveBeenCalledWith(
+  expect(commitAnalysis).toHaveBeenCalledOnce();
+  expect(commitAnalysis).toHaveBeenCalledWith(
     "session-1",
     expect.objectContaining({
-      rejected: [expect.objectContaining({ reason: "suppressed_evidence" })],
+      transition: expect.objectContaining({
+        rejected: [expect.objectContaining({ reason: "suppressed_evidence" })],
+      }),
     }),
   );
 });
@@ -751,4 +759,187 @@ it("keeps the final segment but no partial opportunity state when persistence re
   expect(repositories.segments.listBySession("session-1")).toHaveLength(1);
   expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
   expect(repositories.events.listBySession("session-1")).toEqual([]);
+});
+
+it("atomically commits incremental domain, summary, transition, and segment completion", async () => {
+  const database = createTestDatabase();
+  const repositories = createRepositories(database);
+  repositories.sessions.create(makeSession());
+  const seedIds = ["opportunity-existing", "event-seed"];
+  const seed = new SessionOrchestrator({
+    repositories,
+    analyzer: new ReplayOpportunityAnalyzer({
+      "segment-seed": replayEntry(noopResult({
+        suggestions: [createSuggestion({ title: "Before" }, "segment-seed")],
+      })),
+    }),
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => seedIds.shift() ?? "unexpected-seed-id",
+  });
+  await seed.acceptFinalSegment("session-1", makeSegment("segment-seed", 1_000));
+  repositories.sessions.setDomain("session-1", "general", "auto");
+  repositories.sessions.setRollingSummary("session-1", "summary-before");
+
+  rawDatabase(database).exec(`
+    CREATE TRIGGER fail_segment_completion
+    BEFORE UPDATE OF analysis_status ON transcript_segments
+    WHEN NEW.analysis_status = 'completed'
+    BEGIN
+      SELECT RAISE(ABORT, 'injected segment completion failure');
+    END;
+  `);
+  const contexts: AnalysisContext[] = [];
+  const analyze = vi.fn(async (context: AnalysisContext) => {
+    contexts.push(context);
+    return noopResult({
+      detectedDomain: "enterprise_software",
+      rollingSummary: "summary-after",
+      suggestions: [{
+        operation: "UPDATE",
+        targetOpportunityId: "opportunity-existing",
+        fields: { needSummary: "Recovered need" },
+        evidence: { needSummary: ["segment-atomic"] },
+        confidence: "high",
+        reason: "atomic commit probe",
+      }],
+    });
+  });
+  const eventIds = ["event-failed-attempt", "event-retry"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T02:00:00.000Z",
+    idFactory: () => eventIds.shift() ?? "unexpected-analysis-id",
+  });
+  const input = makeSegment("segment-atomic", 2_000);
+
+  await expect(orchestrator.acceptFinalSegment("session-1", input)).rejects.toThrow(
+    /injected segment completion failure/,
+  );
+  expect(repositories.segments.get("segment-atomic")).toMatchObject({
+    analysisStatus: "failed",
+  });
+  expect(repositories.sessions.get("session-1")).toMatchObject({
+    domain: "general",
+    rollingSummary: "summary-before",
+  });
+  expect(repositories.opportunities.get("opportunity-existing")).toMatchObject({
+    fields: expect.objectContaining({ title: "Before", needSummary: null }),
+  });
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
+    "event-seed",
+  ]);
+
+  rawDatabase(database).exec("DROP TRIGGER fail_segment_completion");
+  await orchestrator.acceptFinalSegment("session-1", input);
+  await orchestrator.acceptFinalSegment("session-1", input);
+
+  expect(contexts.map(({ rollingSummary }) => rollingSummary)).toEqual([
+    "summary-before",
+    "summary-before",
+  ]);
+  expect(repositories.sessions.get("session-1")).toMatchObject({
+    domain: "enterprise_software",
+    rollingSummary: "summary-after",
+  });
+  expect(repositories.segments.get("segment-atomic")).toMatchObject({
+    analysisStatus: "completed",
+  });
+  expect(repositories.opportunities.get("opportunity-existing")).toMatchObject({
+    fields: expect.objectContaining({ title: "Before", needSummary: "Recovered need" }),
+  });
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
+    "event-seed",
+    "event-retry",
+  ]);
+  expect(analyze).toHaveBeenCalledTimes(2);
+});
+
+it("atomically commits reconciliation domain, summary, transition, and completion flag", async () => {
+  const database = createTestDatabase();
+  const repositories = createRepositories(database);
+  repositories.sessions.create(makeSession());
+  const seedIds = ["opportunity-existing", "event-seed"];
+  const seed = new SessionOrchestrator({
+    repositories,
+    analyzer: new ReplayOpportunityAnalyzer({
+      "segment-seed": replayEntry(noopResult({
+        suggestions: [createSuggestion({ title: "Before" }, "segment-seed")],
+      })),
+    }),
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => seedIds.shift() ?? "unexpected-seed-id",
+  });
+  await seed.acceptFinalSegment("session-1", makeSegment("segment-seed", 1_000));
+  repositories.sessions.setDomain("session-1", "general", "auto");
+  repositories.sessions.setRollingSummary("session-1", "summary-before");
+  repositories.sessions.setReconciliationRequired("session-1", true);
+
+  rawDatabase(database).exec(`
+    CREATE TRIGGER fail_reconciliation_completion
+    BEFORE UPDATE OF reconciliation_required ON sessions
+    WHEN OLD.reconciliation_required = 1 AND NEW.reconciliation_required = 0
+    BEGIN
+      SELECT RAISE(ABORT, 'injected reconciliation completion failure');
+    END;
+  `);
+  const contexts: AnalysisContext[] = [];
+  const analyze = vi.fn(async (context: AnalysisContext) => {
+    contexts.push(context);
+    return noopResult({
+      detectedDomain: "enterprise_software",
+      rollingSummary: "summary-after",
+      suggestions: [{
+        operation: "UPDATE",
+        targetOpportunityId: "opportunity-existing",
+        fields: { purchaseTiming: "Q4" },
+        evidence: { purchaseTiming: ["segment-seed"] },
+        confidence: "high",
+        reason: "atomic reconciliation probe",
+      }],
+    });
+  });
+  const eventIds = ["event-failed-attempt", "event-retry"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T02:00:00.000Z",
+    idFactory: () => eventIds.shift() ?? "unexpected-analysis-id",
+  });
+
+  await expect(orchestrator.reconcile("session-1")).rejects.toThrow(
+    /injected reconciliation completion failure/,
+  );
+  expect(repositories.sessions.get("session-1")).toMatchObject({
+    domain: "general",
+    rollingSummary: "summary-before",
+    reconciliationRequired: true,
+  });
+  expect(repositories.opportunities.get("opportunity-existing")).toMatchObject({
+    fields: expect.objectContaining({ title: "Before", purchaseTiming: null }),
+  });
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
+    "event-seed",
+  ]);
+
+  rawDatabase(database).exec("DROP TRIGGER fail_reconciliation_completion");
+  await orchestrator.reconcile("session-1");
+
+  expect(contexts.map(({ rollingSummary }) => rollingSummary)).toEqual([
+    "summary-before",
+    "summary-before",
+  ]);
+  expect(repositories.sessions.get("session-1")).toMatchObject({
+    domain: "enterprise_software",
+    rollingSummary: "summary-after",
+    reconciliationRequired: false,
+  });
+  expect(repositories.opportunities.get("opportunity-existing")).toMatchObject({
+    fields: expect.objectContaining({ title: "Before", purchaseTiming: "Q4" }),
+  });
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
+    "event-seed",
+    "event-retry",
+  ]);
+  expect(analyze).toHaveBeenCalledTimes(2);
 });

@@ -8,7 +8,10 @@ import type {
   OpportunityEvent,
   TranscriptSegment,
 } from "@/lib/domain/types";
-import { createRepositories } from "@/server/db/repositories";
+import {
+  createRepositories,
+  type AnalysisCompletion,
+} from "@/server/db/repositories";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 
 type OrchestratorRepositories = ReturnType<typeof createRepositories>;
@@ -70,8 +73,10 @@ export class SessionOrchestrator {
     }
     if (segment.analysisStatus === "completed") return;
     try {
-      await this.analyzeAndApply(sessionId, false);
-      this.repositories.segments.setAnalysisStatus(segmentId, "completed");
+      await this.analyzeAndApply(sessionId, false, {
+        kind: "segment",
+        segmentId,
+      });
     } catch (error) {
       this.repositories.segments.setAnalysisStatus(segmentId, "failed");
       throw error;
@@ -79,12 +84,13 @@ export class SessionOrchestrator {
   }
 
   async reconcile(sessionId: string): Promise<void> {
-    await this.analyzeAndApply(sessionId, true);
+    await this.analyzeAndApply(sessionId, true, { kind: "reconciliation" });
   }
 
   private async analyzeAndApply(
     sessionId: string,
     includeAllSegments: boolean,
+    completion: AnalysisCompletion,
   ): Promise<void> {
     const input = this.repositories.sessions.analysisInput(sessionId);
     if (!input) throw new Error(`Session not found: ${sessionId}`);
@@ -95,13 +101,6 @@ export class SessionOrchestrator {
       includeAllSegments,
     });
     const result = await this.analyzer.analyze(context);
-    if (context.domainMode === "auto") {
-      this.repositories.sessions.setDomain(sessionId, result.detectedDomain);
-    }
-    this.repositories.sessions.setRollingSummary(
-      sessionId,
-      result.rollingSummary.slice(0, 800),
-    );
 
     const hasMappedCustomer = input.segments.some(
       ({ role }) => role === "customer",
@@ -148,13 +147,20 @@ export class SessionOrchestrator {
         ...transition.suppressedEvidenceSegmentIds,
       );
     }
-    this.repositories.saveTransition(sessionId, {
-      opportunities: current,
-      events,
-      rejected: uniqueRejected(rejected),
-      suppressedEvidenceSegmentIds: [
-        ...new Set(newlySuppressedEvidenceSegmentIds),
-      ],
+    this.repositories.commitAnalysis(sessionId, {
+      ...(context.domainMode === "auto"
+        ? { domain: result.detectedDomain }
+        : {}),
+      rollingSummary: result.rollingSummary.slice(0, 800),
+      transition: {
+        opportunities: current,
+        events,
+        rejected: uniqueRejected(rejected),
+        suppressedEvidenceSegmentIds: [
+          ...new Set(newlySuppressedEvidenceSegmentIds),
+        ],
+      },
+      completion,
     });
   }
 }

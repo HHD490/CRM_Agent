@@ -1,7 +1,8 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import BetterSqlite3 from "better-sqlite3";
 import { expect, it } from "vitest";
 
 import type { TransitionResult } from "@/lib/domain/state-manager";
@@ -208,6 +209,49 @@ it("persists and clears the session reconciliation-required flag", () => {
 it("uses the documented production database fallback", async () => {
   const client = await import("./client") as Record<string, unknown>;
   expect(client.DEFAULT_DATABASE_URL).toBe("./data/crm-agent.db");
+});
+
+it("backfills legacy segments as completed while new migrated rows default to pending", () => {
+  const sqlite = new BetterSqlite3(":memory:");
+  sqlite.exec(`
+    CREATE TABLE sessions (id text PRIMARY KEY);
+    CREATE TABLE transcript_segments (
+      id text PRIMARY KEY,
+      session_id text NOT NULL,
+      start_ms integer NOT NULL,
+      role text NOT NULL,
+      segment_json text NOT NULL
+    );
+    INSERT INTO sessions (id) VALUES ('session-legacy');
+    INSERT INTO transcript_segments
+      (id, session_id, start_ms, role, segment_json)
+    VALUES
+      ('segment-legacy', 'session-legacy', 0, 'unknown', '{}');
+  `);
+  const migration = readFileSync(
+    path.join(process.cwd(), "drizzle", "0002_icy_toro.sql"),
+    "utf8",
+  );
+  for (const statement of migration.split("--> statement-breakpoint")) {
+    if (statement.trim()) sqlite.exec(statement);
+  }
+
+  expect(
+    sqlite.prepare("SELECT analysis_status FROM transcript_segments WHERE id = ?")
+      .get("segment-legacy"),
+  ).toEqual({ analysis_status: "completed" });
+
+  sqlite.prepare(`
+    INSERT INTO transcript_segments
+      (id, session_id, start_ms, role, segment_json)
+    VALUES
+      (?, ?, ?, ?, ?)
+  `).run("segment-new", "session-legacy", 1, "unknown", "{}");
+  expect(
+    sqlite.prepare("SELECT analysis_status FROM transcript_segments WHERE id = ?")
+      .get("segment-new"),
+  ).toEqual({ analysis_status: "pending" });
+  sqlite.close();
 });
 
 it("rolls back snapshot, deletion and suppression changes when an event ID is duplicated", () => {
