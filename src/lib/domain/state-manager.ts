@@ -34,6 +34,7 @@ interface TransitionDependencies {
   actor: Actor;
   now: string;
   idFactory: IdFactory;
+  existingEventIds?: string[];
 }
 
 export interface ApplySuggestionInput extends TransitionDependencies {
@@ -90,6 +91,22 @@ const criticalFields = new Set<OpportunityFieldKey>([
   "equipmentProcurement.quantity",
 ]);
 
+const validFieldKeys = new Set<OpportunityFieldKey>([
+  ...commonFieldNames,
+  "enterpriseSoftware.deploymentMode",
+  "enterpriseSoftware.userCount",
+  "enterpriseSoftware.subscriptionTerm",
+  "enterpriseSoftware.integrations",
+  "enterpriseSoftware.migration",
+  "enterpriseSoftware.pocRequirement",
+  "equipmentProcurement.model",
+  "equipmentProcurement.specification",
+  "equipmentProcurement.quantity",
+  "equipmentProcurement.delivery",
+  "equipmentProcurement.installation",
+  "equipmentProcurement.warranty",
+]);
+
 function unchanged(
   opportunities: Opportunity[],
   rejected: RejectedChange[] = [],
@@ -102,8 +119,45 @@ function unchanged(
   };
 }
 
+class IdCollisionError extends Error {}
+
+function withUniqueGeneratedIds<Input extends TransitionDependencies>(
+  input: Input,
+  transition: (guardedInput: Input) => TransitionResult,
+): TransitionResult {
+  const occupiedIds = new Set([
+    ...input.opportunities.map(({ id }) => id),
+    ...(input.existingEventIds ?? []),
+  ]);
+  const generatedIds = new Set<string>();
+  const guardedInput = {
+    ...input,
+    idFactory: () => {
+      const id = input.idFactory();
+      if (occupiedIds.has(id) || generatedIds.has(id)) {
+        throw new IdCollisionError();
+      }
+      generatedIds.add(id);
+      return id;
+    },
+  } as Input;
+
+  try {
+    return transition(guardedInput);
+  } catch (error) {
+    if (!(error instanceof IdCollisionError)) throw error;
+    return unchanged(input.opportunities, [
+      { reason: "id_collision", evidenceSegmentIds: [] },
+    ]);
+  }
+}
+
 function unique(values: readonly string[]): string[] {
   return [...new Set(values)];
+}
+
+function deepClone<Value>(value: Value): Value {
+  return structuredClone(value);
 }
 
 function allEvidence(suggestion: OpportunitySuggestion): string[] {
@@ -297,7 +351,7 @@ function createFromSuggestion(
 ): TransitionResult {
   const evidenceSegmentIds = allEvidence(suggestion);
   const changes = flattenFields(suggestion.fields);
-  if (changes.length === 0 && evidenceSegmentIds.length === 0) {
+  if (changes.length === 0) {
     return unchanged(input.opportunities, [
       { reason: "empty_create", evidenceSegmentIds: [] },
     ]);
@@ -449,6 +503,12 @@ function updateFields(
 }
 
 export function applySuggestion(input: ApplySuggestionInput): TransitionResult {
+  return withUniqueGeneratedIds(input, applySuggestionWithUniqueIds);
+}
+
+function applySuggestionWithUniqueIds(
+  input: ApplySuggestionInput,
+): TransitionResult {
   const suggestion = opportunitySuggestionSchema.parse(input.suggestion);
   if (suggestion.operation === "NOOP") return unchanged(input.opportunities);
   if (suggestion.operation === "CREATE") {
@@ -533,6 +593,12 @@ export function applySuggestion(input: ApplySuggestionInput): TransitionResult {
 }
 
 export function applyManualEdit(input: ApplyManualEditInput): TransitionResult {
+  return withUniqueGeneratedIds(input, applyManualEditWithUniqueIds);
+}
+
+function applyManualEditWithUniqueIds(
+  input: ApplyManualEditInput,
+): TransitionResult {
   const target = input.opportunities.find(
     (item) => item.id === input.opportunityId,
   );
@@ -604,6 +670,12 @@ export function applyManualEdit(input: ApplyManualEditInput): TransitionResult {
 export function mergeOpportunities(
   input: MergeOpportunitiesInput,
 ): TransitionResult {
+  return withUniqueGeneratedIds(input, mergeOpportunitiesWithUniqueIds);
+}
+
+function mergeOpportunitiesWithUniqueIds(
+  input: MergeOpportunitiesInput,
+): TransitionResult {
   const sourceIds = unique(input.sourceOpportunityIds);
   const existingIds = new Set(input.opportunities.map(({ id }) => id));
   const valid =
@@ -618,17 +690,18 @@ export function mergeOpportunities(
   }
 
   const sourceSet = new Set(sourceIds);
+  const opportunities = [
+    ...input.opportunities.filter(({ id }) => !sourceSet.has(id)),
+    input.mergedOpportunity,
+  ].map(deepClone);
   return {
-    opportunities: [
-      ...input.opportunities.filter(({ id }) => !sourceSet.has(id)),
-      input.mergedOpportunity,
-    ],
+    opportunities,
     events: [
       auditEvent(input, input.mergedOpportunity.id, null, {
         type: "opportunities_merged",
         evidenceSegmentIds: [],
-        oldValue: sourceIds,
-        newValue: input.mergedOpportunity.id,
+        oldValue: deepClone(sourceIds),
+        newValue: deepClone(input.mergedOpportunity.id),
       }),
     ],
     rejected: [],
@@ -637,6 +710,12 @@ export function mergeOpportunities(
 }
 
 export function splitOpportunity(
+  input: SplitOpportunityInput,
+): TransitionResult {
+  return withUniqueGeneratedIds(input, splitOpportunityWithUniqueIds);
+}
+
+function splitOpportunityWithUniqueIds(
   input: SplitOpportunityInput,
 ): TransitionResult {
   const sourceExists = input.opportunities.some(
@@ -650,34 +729,43 @@ export function splitOpportunity(
       .map(({ id }) => id),
   );
   const allocationIds = Object.keys(input.fieldAllocations).sort();
+  const allocationValues = outputIds.map(
+    (id) => input.fieldAllocations[id] ?? [],
+  );
+  const allocatedFields = allocationValues.flat();
   const valid =
     sourceExists &&
     outputIds.length >= 2 &&
     outputIds.length === uniqueOutputIds.length &&
     outputIds.every((id) => !nonSourceIds.has(id)) &&
-    JSON.stringify([...uniqueOutputIds].sort()) === JSON.stringify(allocationIds);
+    JSON.stringify([...uniqueOutputIds].sort()) === JSON.stringify(allocationIds) &&
+    allocationValues.every((fields) => fields.length > 0) &&
+    allocatedFields.every((field) => validFieldKeys.has(field)) &&
+    unique(allocatedFields).length === allocatedFields.length;
   if (!valid) {
     return unchanged(input.opportunities, [
       { reason: "invalid_split", evidenceSegmentIds: [] },
     ]);
   }
 
+  const opportunities = [
+    ...input.opportunities.filter(
+      ({ id }) => id !== input.sourceOpportunityId,
+    ),
+    ...input.splitOpportunities,
+  ].map(deepClone);
+  const fieldAllocations = deepClone(input.fieldAllocations);
   return {
-    opportunities: [
-      ...input.opportunities.filter(
-        ({ id }) => id !== input.sourceOpportunityId,
-      ),
-      ...input.splitOpportunities,
-    ],
+    opportunities,
     events: [
       auditEvent(input, input.sourceOpportunityId, null, {
         type: "opportunity_split",
         evidenceSegmentIds: [],
-        oldValue: input.sourceOpportunityId,
-        newValue: {
+        oldValue: deepClone(input.sourceOpportunityId),
+        newValue: deepClone({
           opportunityIds: outputIds,
-          fieldAllocations: input.fieldAllocations,
-        },
+          fieldAllocations,
+        }),
       }),
     ],
     rejected: [],
@@ -686,6 +774,12 @@ export function splitOpportunity(
 }
 
 export function undoAiCreate(input: UndoAiCreateInput): TransitionResult {
+  return withUniqueGeneratedIds(input, undoAiCreateWithUniqueIds);
+}
+
+function undoAiCreateWithUniqueIds(
+  input: UndoAiCreateInput,
+): TransitionResult {
   const target = input.opportunities.find(
     ({ id }) => id === input.opportunityId,
   );

@@ -11,6 +11,7 @@ import type {
   Budget,
   Opportunity,
   OpportunityEvent,
+  OpportunityFieldKey,
   OpportunityFields,
   OpportunitySuggestion,
 } from "./types";
@@ -20,6 +21,15 @@ const NOW = "2026-07-12T12:00:00.000Z";
 function ids(prefix = "event") {
   let next = 0;
   return () => `${prefix}-${++next}`;
+}
+
+function sequenceIds(...values: string[]) {
+  let next = 0;
+  return () => {
+    const value = values[next++];
+    if (!value) throw new Error("test id sequence exhausted");
+    return value;
+  };
 }
 
 function emptyFields(): OpportunityFields {
@@ -154,14 +164,19 @@ describe("applySuggestion", () => {
     expect(result.rejected).toEqual([]);
   });
 
-  it("rejects CREATE without fields or evidence", () => {
+  it.each([
+    { fields: {}, evidence: {} },
+    { fields: {}, evidence: { title: ["seg-unrelated"] } },
+    { fields: { enterpriseSoftware: {} }, evidence: {} },
+    { fields: { equipmentProcurement: {} }, evidence: {} },
+  ])("rejects CREATE without a changed leaf: %#", ({ fields, evidence }) => {
     const result = applySuggestion({
       opportunities: [],
       suggestion: suggestion({
         operation: "CREATE",
         targetOpportunityId: null,
-        fields: {},
-        evidence: {},
+        fields,
+        evidence,
       }),
       actor: "ai",
       now: NOW,
@@ -201,6 +216,65 @@ describe("applySuggestion", () => {
       confidence: "high",
       timestamp: NOW,
     });
+  });
+
+  it("rejects CREATE atomically when its opportunity ID already exists", () => {
+    const existing = opportunity();
+    const opportunities = [existing];
+    const result = applySuggestion({
+      opportunities,
+      suggestion: suggestion({
+        operation: "CREATE",
+        targetOpportunityId: null,
+      }),
+      actor: "ai",
+      now: NOW,
+      idFactory: () => "opp-1",
+      existingEventIds: [],
+    });
+
+    expect(result.opportunities).toBe(opportunities);
+    expect(result.events).toEqual([]);
+    expect(result.rejected[0].reason).toBe("id_collision");
+  });
+
+  it("rejects CREATE atomically when its event ID already exists", () => {
+    const opportunities: Opportunity[] = [];
+    const result = applySuggestion({
+      opportunities,
+      suggestion: suggestion({
+        operation: "CREATE",
+        targetOpportunityId: null,
+      }),
+      actor: "ai",
+      now: NOW,
+      idFactory: sequenceIds("opp-new", "event-existing"),
+      existingEventIds: ["event-existing"],
+    });
+
+    expect(result.opportunities).toBe(opportunities);
+    expect(result.events).toEqual([]);
+    expect(result.rejected[0].reason).toBe("id_collision");
+  });
+
+  it("rejects a multi-field UPDATE when generated event IDs collide", () => {
+    const existing = opportunity({ budget: budget("30 万", 300000) });
+    const opportunities = [existing];
+    const result = applySuggestion({
+      opportunities,
+      suggestion: suggestion({
+        fields: { title: "新标题", budget: budget("50 万", 500000) },
+        evidence: { title: ["seg-title"], budget: ["seg-budget"] },
+      }),
+      actor: "ai",
+      now: NOW,
+      idFactory: sequenceIds("event-same", "event-same"),
+      existingEventIds: [],
+    });
+
+    expect(result.opportunities).toBe(opportunities);
+    expect(result.events).toEqual([]);
+    expect(result.rejected[0].reason).toBe("id_collision");
   });
 
   it("rejects the whole update when AI tries to overwrite a manual lock", () => {
@@ -501,20 +575,26 @@ describe("mergeOpportunities", () => {
   it("atomically replaces sources with the explicit merged snapshot", () => {
     const first = opportunity({}, { id: "opp-1" });
     const second = opportunity({ title: "另一商机" }, { id: "opp-2" });
+    const untouched = opportunity({ title: "保留商机" }, { id: "opp-3" });
     const merged = opportunity(
-      { title: "调用者明确合并的商机", owner: null },
+      {
+        title: "调用者明确合并的商机",
+        owner: null,
+        productsServices: ["CRM"],
+      },
       { id: "opp-merged", createdAt: NOW, updatedAt: NOW },
     );
+    const sourceOpportunityIds = ["opp-1", "opp-2"];
     const result = mergeOpportunities({
-      opportunities: [first, second],
-      sourceOpportunityIds: ["opp-1", "opp-2"],
+      opportunities: [first, second, untouched],
+      sourceOpportunityIds,
       mergedOpportunity: merged,
       actor: "user",
       now: NOW,
       idFactory: ids(),
     });
 
-    expect(result.opportunities).toEqual([merged]);
+    expect(result.opportunities).toEqual([untouched, merged]);
     expect(result.events).toEqual([
       expect.objectContaining({
         type: "opportunities_merged",
@@ -523,6 +603,16 @@ describe("mergeOpportunities", () => {
         newValue: "opp-merged",
       }),
     ]);
+
+    merged.fields.title = "调用后篡改";
+    merged.fields.productsServices?.push("ERP");
+    untouched.fields.title = "调用后篡改保留项";
+    sourceOpportunityIds.push("opp-3");
+
+    expect(result.opportunities[0].fields.title).toBe("保留商机");
+    expect(result.opportunities[1].fields.title).toBe("调用者明确合并的商机");
+    expect(result.opportunities[1].fields.productsServices).toEqual(["CRM"]);
+    expect(result.events[0].oldValue).toEqual(["opp-1", "opp-2"]);
   });
 
   it("rejects invalid sources without partially applying", () => {
@@ -545,14 +635,18 @@ describe("mergeOpportunities", () => {
 describe("splitOpportunity", () => {
   it("atomically replaces the source with explicit outputs and allocations", () => {
     const source = opportunity();
-    const outputA = opportunity({ title: "软件" }, { id: "opp-a" });
+    const untouched = opportunity({ title: "保留商机" }, { id: "opp-keep" });
+    const outputA = opportunity(
+      { title: "软件", productsServices: ["CRM"] },
+      { id: "opp-a" },
+    );
     const outputB = opportunity({ title: "设备" }, { id: "opp-b" });
-    const allocations = {
+    const allocations: Record<string, OpportunityFieldKey[]> = {
       "opp-a": ["title", "budget"],
-      "opp-b": ["title", "equipmentProcurement.quantity"],
-    } as const;
+      "opp-b": ["equipmentProcurement.quantity"],
+    };
     const result = splitOpportunity({
-      opportunities: [source],
+      opportunities: [source, untouched],
       sourceOpportunityId: "opp-1",
       splitOpportunities: [outputA, outputB],
       fieldAllocations: allocations,
@@ -561,7 +655,7 @@ describe("splitOpportunity", () => {
       idFactory: ids(),
     });
 
-    expect(result.opportunities).toEqual([outputA, outputB]);
+    expect(result.opportunities).toEqual([untouched, outputA, outputB]);
     expect(result.events).toEqual([
       expect.objectContaining({
         type: "opportunity_split",
@@ -573,6 +667,22 @@ describe("splitOpportunity", () => {
         },
       }),
     ]);
+
+    outputA.fields.title = "调用后篡改";
+    outputA.fields.productsServices?.push("ERP");
+    untouched.fields.title = "调用后篡改保留项";
+    allocations["opp-a"].push("owner");
+
+    expect(result.opportunities[0].fields.title).toBe("保留商机");
+    expect(result.opportunities[1].fields.title).toBe("软件");
+    expect(result.opportunities[1].fields.productsServices).toEqual(["CRM"]);
+    expect(result.events[0].newValue).toEqual({
+      opportunityIds: ["opp-a", "opp-b"],
+      fieldAllocations: {
+        "opp-a": ["title", "budget"],
+        "opp-b": ["equipmentProcurement.quantity"],
+      },
+    });
   });
 
   it("rejects incomplete allocations without partially applying", () => {
@@ -591,6 +701,41 @@ describe("splitOpportunity", () => {
     });
 
     expect(result.opportunities).toEqual([source]);
+    expect(result.events).toEqual([]);
+    expect(result.rejected[0].reason).toBe("invalid_split");
+  });
+
+  it.each([
+    {
+      name: "an empty output allocation",
+      fieldAllocations: { "opp-a": [], "opp-b": ["title"] },
+    },
+    {
+      name: "a field allocated to multiple outputs",
+      fieldAllocations: { "opp-a": ["title"], "opp-b": ["title"] },
+    },
+    {
+      name: "an invalid field path",
+      fieldAllocations: { "opp-a": ["notAField"], "opp-b": ["title"] },
+    },
+  ])("rejects $name atomically", ({ fieldAllocations }) => {
+    const source = opportunity();
+    const opportunities = [source];
+    const result = splitOpportunity({
+      opportunities,
+      sourceOpportunityId: "opp-1",
+      splitOpportunities: [
+        opportunity({}, { id: "opp-a" }),
+        opportunity({}, { id: "opp-b" }),
+      ],
+      fieldAllocations:
+        fieldAllocations as Record<string, OpportunityFieldKey[]>,
+      actor: "user",
+      now: NOW,
+      idFactory: ids(),
+    });
+
+    expect(result.opportunities).toBe(opportunities);
     expect(result.events).toEqual([]);
     expect(result.rejected[0].reason).toBe("invalid_split");
   });
