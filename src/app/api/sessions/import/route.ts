@@ -1,0 +1,285 @@
+import type { TranscriptSegment } from "@/lib/domain/types";
+import { SttOutputError } from "@/server/providers/stt/openai-stt";
+import { namespacedTranscriptSegmentId } from "@/server/providers/stt/types";
+import {
+  AudioValidationError,
+  parsedWavDurationSeconds,
+  validateAudioFile,
+} from "@/server/storage/audio-store";
+import { sessionProjection } from "@/server/services/api";
+import { getRuntime, type AppRuntime } from "@/server/services/runtime";
+
+export const runtime = "nodejs";
+
+type NdjsonEvent =
+  | { type: "session"; session: ReturnType<typeof sessionProjection> }
+  | { type: "partial"; text: string; segmentId: string | null }
+  | {
+      type: "final";
+      segment: TranscriptSegment;
+    }
+  | {
+      type: "opportunities";
+      opportunities: ReturnType<typeof sessionProjection>["opportunities"];
+      events: ReturnType<typeof sessionProjection>["events"];
+    }
+  | { type: "complete"; session: ReturnType<typeof sessionProjection> }
+  | {
+      type: "error";
+      error: { code: string; message: string; retryable: boolean };
+      session?: ReturnType<typeof sessionProjection>;
+    };
+
+class ImportRequestError extends Error {
+  constructor(
+    readonly status: 400 | 500,
+    readonly code: string,
+    message: string,
+    readonly retryable: boolean,
+  ) {
+    super(message);
+  }
+}
+
+const encoder = new TextEncoder();
+
+function encodedLine(event: NdjsonEvent): Uint8Array {
+  return encoder.encode(`${JSON.stringify(event)}\n`);
+}
+
+function ndjsonResponse(
+  body: ReadableStream<Uint8Array>,
+  status = 200,
+): Response {
+  return new Response(body, {
+    status,
+    headers: {
+      "Content-Type": "application/x-ndjson; charset=utf-8",
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
+function oneLineError(error: ImportRequestError): Response {
+  return ndjsonResponse(
+    new ReadableStream({
+      start(controller) {
+        controller.enqueue(
+          encodedLine({
+            type: "error",
+            error: {
+              code: error.code,
+              message: error.message,
+              retryable: error.retryable,
+            },
+          }),
+        );
+        controller.close();
+      },
+    }),
+    error.status,
+  );
+}
+
+async function requestFile(request: Request): Promise<{
+  file: File;
+  bytes: Uint8Array;
+  title: string;
+  mimeType: ReturnType<typeof validateAudioFile>["mimeType"];
+}> {
+  if (!request.headers.get("content-type")?.toLowerCase().startsWith("multipart/form-data")) {
+    throw new ImportRequestError(
+      400,
+      "validation_error",
+      "Recording import requires multipart/form-data",
+      false,
+    );
+  }
+
+  let form: FormData;
+  try {
+    form = await request.formData();
+  } catch (error) {
+    throw new ImportRequestError(
+      400,
+      "validation_error",
+      error instanceof Error ? error.message : "Invalid multipart body",
+      false,
+    );
+  }
+  const value = form.get("file");
+  const isFileLike =
+    value !== null &&
+    typeof value === "object" &&
+    "name" in value &&
+    typeof value.name === "string" &&
+    "type" in value &&
+    typeof value.type === "string" &&
+    "size" in value &&
+    typeof value.size === "number" &&
+    "arrayBuffer" in value &&
+    typeof value.arrayBuffer === "function";
+  if (!isFileLike) {
+    throw new ImportRequestError(
+      400,
+      "validation_error",
+      "Multipart field 'file' must contain an audio file",
+      false,
+    );
+  }
+  const file = value as File;
+
+  try {
+    const initial = validateAudioFile(file);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const duration =
+      initial.extension === "wav" ? parsedWavDurationSeconds(bytes) : null;
+    const validated = validateAudioFile(file, duration);
+    const rawTitle = form.get("title");
+    const title = typeof rawTitle === "string" && rawTitle.trim()
+      ? rawTitle.trim().slice(0, 200)
+      : "录音导入";
+    return { file, bytes, title, mimeType: validated.mimeType };
+  } catch (error) {
+    if (error instanceof AudioValidationError) {
+      throw new ImportRequestError(400, "validation_error", error.message, false);
+    }
+    throw error;
+  }
+}
+
+function retryableFailure(error: unknown): boolean {
+  return !(error instanceof AudioValidationError || error instanceof SttOutputError);
+}
+
+function importEventStream(
+  app: AppRuntime,
+  sessionId: string,
+  file: File,
+): ReadableStream<Uint8Array> {
+  async function* events(): AsyncGenerator<NdjsonEvent> {
+    yield { type: "session", session: sessionProjection(app, sessionId) };
+    try {
+      for await (const event of app.stt.transcribeFile({ sessionId, file })) {
+        if (event.type === "partial") {
+          yield {
+            type: "partial",
+            text: event.text,
+            segmentId: event.segmentId,
+          };
+          continue;
+        }
+
+        const segment = {
+          ...event.segment,
+          id: namespacedTranscriptSegmentId(sessionId, event.segment.id),
+          sessionId,
+          role: "unknown" as const,
+          isFinal: true as const,
+        };
+        yield { type: "final", segment };
+        await app.orchestrator.acceptFinalSegment(sessionId, segment);
+        const projection = sessionProjection(app, sessionId);
+        yield {
+          type: "opportunities",
+          opportunities: projection.opportunities,
+          events: projection.events,
+        };
+      }
+
+      app.repositories.sessions.setReconciliationRequired(sessionId, true);
+      await app.orchestrator.reconcile(sessionId);
+      app.repositories.sessions.setStatus(sessionId, "ended", app.now());
+      yield { type: "complete", session: sessionProjection(app, sessionId) };
+    } catch (error) {
+      app.repositories.sessions.setStatus(sessionId, "failed", app.now());
+      yield {
+        type: "error",
+        error: {
+          code: error instanceof SttOutputError ? "invalid_stt_output" : "import_failed",
+          message: error instanceof Error ? error.message : "Recording import failed",
+          retryable: retryableFailure(error),
+        },
+        session: sessionProjection(app, sessionId),
+      };
+    }
+  }
+
+  const iterator = events();
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (cancelled) return;
+      try {
+        const next = await iterator.next();
+        if (next.done) controller.close();
+        else controller.enqueue(encodedLine(next.value));
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    async cancel() {
+      cancelled = true;
+      await iterator.return(undefined).catch(() => undefined);
+    },
+  });
+}
+
+export async function POST(request: Request): Promise<Response> {
+  let upload: Awaited<ReturnType<typeof requestFile>>;
+  try {
+    upload = await requestFile(request);
+  } catch (error) {
+    if (error instanceof ImportRequestError) return oneLineError(error);
+    return oneLineError(
+      new ImportRequestError(500, "internal_error", "Unable to parse recording", true),
+    );
+  }
+
+  const app = getRuntime();
+  const sessionId = app.idFactory();
+  try {
+    app.repositories.sessions.create({
+      id: sessionId,
+      sourceType: "upload",
+      title: upload.title,
+      domain: "general",
+      domainMode: "auto",
+      status: "active",
+      speakerMap: {},
+      rollingSummary: "",
+      reconciliationRequired: false,
+      audioPath: null,
+      createdAt: app.now(),
+      endedAt: null,
+    });
+    const saved = await app.audioStore.save(
+      sessionId,
+      upload.mimeType,
+      upload.bytes,
+    );
+    app.repositories.sessions.setAudioPath(sessionId, saved.path);
+    return ndjsonResponse(importEventStream(app, sessionId, upload.file));
+  } catch (error) {
+    const session = app.repositories.sessions.get(sessionId);
+    if (session) app.repositories.sessions.setStatus(sessionId, "failed", app.now());
+    const event: NdjsonEvent = {
+      type: "error",
+      error: {
+        code: "import_failed",
+        message: error instanceof Error ? error.message : "Recording import failed",
+        retryable: retryableFailure(error),
+      },
+      ...(session ? { session: sessionProjection(app, sessionId) } : {}),
+    };
+    return ndjsonResponse(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(encodedLine(event));
+          controller.close();
+        },
+      }),
+      500,
+    );
+  }
+}

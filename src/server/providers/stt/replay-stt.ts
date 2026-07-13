@@ -1,4 +1,8 @@
-import type { SttProvider, TranscriptEvent } from "./types";
+import {
+  namespacedTranscriptSegmentId,
+  type SttProvider,
+  type TranscriptEvent,
+} from "./types";
 
 export type TimedTranscriptEvent =
   | TranscriptEvent
@@ -29,11 +33,18 @@ export class ReplaySttProvider implements SttProvider {
           type: "final",
           segment: structuredClone({
             ...event.segment,
+            id: namespacedTranscriptSegmentId(input.sessionId, event.segment.id),
             sessionId: input.sessionId,
           }),
         };
       } else {
-        yield structuredClone(event);
+        yield structuredClone({
+          ...event,
+          segmentId:
+            event.segmentId === null
+              ? null
+              : namespacedTranscriptSegmentId(input.sessionId, event.segmentId),
+        });
       }
     }
   }

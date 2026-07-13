@@ -1,6 +1,10 @@
 import type { AnalysisResult } from "@/lib/domain/types";
 
 import type { AnalysisContext, OpportunityAnalyzer } from "./types";
+import {
+  namespacedTranscriptSegmentId,
+  providerTranscriptSegmentId,
+} from "@/server/providers/stt/types";
 
 export interface ReplayAnalysisVariants {
   incremental: AnalysisResult;
@@ -20,8 +24,12 @@ export class ReplayOpportunityAnalyzer implements OpportunityAnalyzer {
   ) {}
 
   async analyze(input: AnalysisContext): Promise<AnalysisResult> {
-    const segmentId = input.recentSegments.at(-1)?.id;
-    const variants = segmentId ? this.catalog[segmentId] : undefined;
+    const latestSegment = input.recentSegments.at(-1);
+    const segmentId = latestSegment?.id;
+    const providerSegmentId = latestSegment
+      ? providerTranscriptSegmentId(latestSegment.sessionId, latestSegment.id)
+      : undefined;
+    const variants = providerSegmentId ? this.catalog[providerSegmentId] : undefined;
     if (!variants) {
       throw new Error(`Replay analysis fixture missing for segment: ${segmentId ?? "none"}`);
     }
@@ -31,6 +39,17 @@ export class ReplayOpportunityAnalyzer implements OpportunityAnalyzer {
         : input.currentOpportunities.length === 0
           ? variants.reconcile.empty
           : variants.reconcile.populated;
-    return structuredClone(result);
+    const cloned = structuredClone(result);
+    if (latestSegment && providerSegmentId !== segmentId) {
+      for (const suggestion of cloned.suggestions) {
+        for (const [field, ids] of Object.entries(suggestion.evidence)) {
+          if (!ids) continue;
+          suggestion.evidence[field as keyof typeof suggestion.evidence] = ids.map(
+            (id) => namespacedTranscriptSegmentId(latestSegment.sessionId, id),
+          );
+        }
+      }
+    }
+    return cloned;
   }
 }

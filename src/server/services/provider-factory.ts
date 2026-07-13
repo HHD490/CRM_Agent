@@ -6,6 +6,10 @@ import {
 } from "@/server/providers/analyzer/openai-analyzer";
 import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
+import {
+  OpenAISttProvider,
+  type OpenAISttClient,
+} from "@/server/providers/stt/openai-stt";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import type { SttProvider } from "@/server/providers/stt/types";
 import type { ReplayScenario } from "@/server/providers/replay/catalog";
@@ -16,6 +20,8 @@ export interface ProviderFactoryInput {
   openAIKey?: string;
   opportunityModel?: string;
   openAIClient?: OpenAIAnalyzerClient;
+  openAISttClient?: OpenAISttClient;
+  sttModel?: string;
 }
 
 export interface ProviderBundle {
@@ -37,27 +43,33 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
     }
     liveApiKey = configuredKey;
   }
-  if (!input.replayScenario) {
-    throw new Error(`Replay fixture is required when AI_MODE=${aiMode}`);
-  }
-
-  const stt = new ReplaySttProvider(input.replayScenario.transcriptEvents);
   if (aiMode === "replay") {
+    if (!input.replayScenario) {
+      throw new Error("Replay fixture is required when AI_MODE=replay");
+    }
     return {
-      stt,
+      stt: new ReplaySttProvider(input.replayScenario.transcriptEvents),
       analyzer: new ReplayOpportunityAnalyzer(
         input.replayScenario.analysisBySegmentId,
       ),
     };
   }
 
-  const client =
-    input.openAIClient ??
-    (new OpenAI({ apiKey: liveApiKey }) as unknown as OpenAIAnalyzerClient);
+  const sdkClient =
+    input.openAIClient && input.openAISttClient
+      ? undefined
+      : new OpenAI({ apiKey: liveApiKey });
+  const analyzerClient =
+    input.openAIClient ?? (sdkClient as unknown as OpenAIAnalyzerClient);
+  const sttClient =
+    input.openAISttClient ?? (sdkClient as unknown as OpenAISttClient);
   return {
-    stt,
+    stt: new OpenAISttProvider(
+      sttClient,
+      input.sttModel ?? process.env.STT_MODEL ?? "gpt-4o-transcribe-diarize",
+    ),
     analyzer: new OpenAIOpportunityAnalyzer(
-      client,
+      analyzerClient,
       input.opportunityModel ?? process.env.OPPORTUNITY_MODEL ?? "gpt-5-mini",
     ),
   };

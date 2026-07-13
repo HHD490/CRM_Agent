@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { buildAnalysisContext } from "@/lib/domain/context";
 import { OpenAIOpportunityAnalyzer, type OpenAIAnalyzerClient } from "@/server/providers/analyzer/openai-analyzer";
 import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
+import { OpenAISttProvider, type OpenAISttClient } from "@/server/providers/stt/openai-stt";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import { createProviders } from "@/server/services/provider-factory";
 import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
@@ -19,9 +20,14 @@ function liveClient() {
       output: [],
     };
   });
+  const transcribe = vi.fn(async () => (async function* () {})());
   return {
-    client: { responses: { create } } as unknown as OpenAIAnalyzerClient,
+    client: {
+      responses: { create },
+      audio: { transcriptions: { create: transcribe } },
+    } as unknown as OpenAIAnalyzerClient & OpenAISttClient,
     create,
+    transcribe,
   };
 }
 
@@ -46,19 +52,19 @@ describe("createProviders", () => {
     ).toThrow(/OPENAI_API_KEY is required when AI_MODE=live/);
   });
 
-  it("uses the structured analyzer with gpt-5-mini while STT remains replay", async () => {
+  it("uses the structured analyzer and diarized STT adapters in live mode", async () => {
     const fake = liveClient();
     const previousModel = process.env.OPPORTUNITY_MODEL;
     delete process.env.OPPORTUNITY_MODEL;
     try {
       const providers = createProviders({
         aiMode: "live",
-        replayScenario: goldenScenarios.enterpriseBudgetChange,
         openAIKey: "test-key",
         openAIClient: fake.client,
+        openAISttClient: fake.client,
       });
 
-      expect(providers.stt).toBeInstanceOf(ReplaySttProvider);
+      expect(providers.stt).toBeInstanceOf(OpenAISttProvider);
       expect(providers.analyzer).toBeInstanceOf(OpenAIOpportunityAnalyzer);
       await providers.analyzer.analyze(
         buildAnalysisContext({
@@ -74,6 +80,19 @@ describe("createProviders", () => {
       expect(fake.create).toHaveBeenCalledWith(
         expect.objectContaining({ model: "gpt-5-mini" }),
       );
+      for await (const _event of providers.stt.transcribeFile({
+        sessionId: "session-1",
+        file: new File([new Uint8Array([1])], "test.wav", { type: "audio/wav" }),
+      })) {
+        void _event;
+      }
+      expect(fake.transcribe).toHaveBeenCalledWith(
+        expect.objectContaining({
+          model: "gpt-4o-transcribe-diarize",
+          response_format: "diarized_json",
+          stream: true,
+        }),
+      );
     } finally {
       if (previousModel === undefined) delete process.env.OPPORTUNITY_MODEL;
       else process.env.OPPORTUNITY_MODEL = previousModel;
@@ -88,6 +107,7 @@ describe("createProviders", () => {
       openAIKey: "test-key",
       opportunityModel: "configured-model",
       openAIClient: fake.client,
+      openAISttClient: fake.client,
     });
 
     await providers.analyzer.analyze(

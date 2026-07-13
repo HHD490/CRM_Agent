@@ -10,17 +10,23 @@ import { createProviders } from "@/server/services/provider-factory";
 import { SessionOrchestrator } from "@/server/services/session-orchestrator";
 import { REPLAY_CATALOG, type ReplayScenarioId } from "@/server/providers/replay/catalog";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
+import type { SttProvider } from "@/server/providers/stt/types";
+import { LocalAudioStore, type AudioStore } from "@/server/storage/audio-store";
 
 type Repositories = ReturnType<typeof createRepositories>;
 
 export interface RuntimeDependencies {
   repositories: Repositories;
   analyzer: OpportunityAnalyzer;
+  stt?: SttProvider;
+  audioStore?: AudioStore;
   now: () => string;
   idFactory: () => string;
 }
 
 export interface AppRuntime extends RuntimeDependencies {
+  stt: SttProvider;
+  audioStore: AudioStore;
   orchestrator: SessionOrchestrator;
   analyzeSegment: (sessionId: string, segmentId: string) => Promise<void>;
 }
@@ -28,8 +34,15 @@ export interface AppRuntime extends RuntimeDependencies {
 export function createRuntime(dependencies: RuntimeDependencies): AppRuntime {
   const orchestrator = new SessionOrchestrator(dependencies);
   const inFlightSegmentAnalysis = new Map<string, Promise<void>>();
+  const stt = dependencies.stt ?? {
+    async *transcribeFile(): AsyncIterable<never> {
+      throw new Error("STT provider is not configured for this runtime");
+    },
+  };
   return {
     ...dependencies,
+    stt,
+    audioStore: dependencies.audioStore ?? new LocalAudioStore(),
     orchestrator,
     analyzeSegment(sessionId, segmentId) {
       const key = `${sessionId}:${segmentId}`;
@@ -69,6 +82,8 @@ function createDefaultRuntime(): AppRuntime {
   return createRuntime({
     repositories: createRepositories(database),
     analyzer: providers.analyzer,
+    stt: providers.stt,
+    audioStore: new LocalAudioStore(),
     now: () => new Date().toISOString(),
     idFactory: () => nanoid(),
   });
