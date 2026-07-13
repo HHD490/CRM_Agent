@@ -198,7 +198,14 @@ describe("Workbench", () => {
     expect(screen.getByText("30 万 → 50 万")).toBeVisible();
     expect(screen.getByText("200 用户")).toBeVisible();
     expect(screen.getByText("下周安排演示并邀请技术负责人")).toBeVisible();
-    expect(screen.getByRole("button", { name: "编辑" })).toBeDisabled();
+    expect(screen.getByRole("link", { name: "编辑" })).toHaveAttribute(
+      "href",
+      "/opportunities?opportunityId=opportunity-1&action=edit",
+    );
+    expect(screen.getByRole("link", { name: "合并" })).toHaveAttribute(
+      "href",
+      "/opportunities?opportunityId=opportunity-1&action=merge",
+    );
   });
 
   it("labels replay and disconnected states without hiding retained results", () => {

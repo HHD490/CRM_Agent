@@ -13,23 +13,8 @@ export function AppNavigation() {
   return (
     <nav className="app-nav" aria-label="产品导航">
       <Link href="/sessions/new">商机工作台</Link>
-      <span
-        className="nav-disabled"
-        aria-disabled="true"
-        aria-describedby="reserved-nav-unavailable"
-      >
-        商机库
-      </span>
-      <span
-        className="nav-disabled"
-        aria-disabled="true"
-        aria-describedby="reserved-nav-unavailable"
-      >
-        模拟 CRM 同步
-      </span>
-      <span id="reserved-nav-unavailable" className="visually-hidden">
-        Task 11 完成前暂不可用
-      </span>
+      <Link href="/opportunities">商机库</Link>
+      <Link href="/sync">模拟 CRM 同步</Link>
     </nav>
   );
 }

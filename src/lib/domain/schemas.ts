@@ -137,7 +137,7 @@ const evidenceSchema = z
   .partial()
   .strict();
 
-const opportunityFieldKeySchema = evidenceSchema.keyof();
+export const opportunityFieldKeySchema = evidenceSchema.keyof();
 const fieldConfidenceSchema = z
   .object(
     Object.fromEntries(

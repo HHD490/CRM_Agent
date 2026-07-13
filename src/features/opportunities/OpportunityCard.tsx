@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+
 import type { OpportunityEvent, OpportunityFieldKey } from "@/lib/domain/types";
 import type {
   WorkbenchOpportunity,
@@ -183,12 +185,19 @@ export function OpportunityCard({
             ))}
           </ol>
         </details>
-        <button type="button" className="secondary-action" disabled title="纠错工具将在商机库模块提供">
+        <Link
+          className="secondary-action"
+          href={`/opportunities?opportunityId=${encodeURIComponent(opportunity.id)}&action=edit`}
+        >
           编辑
-        </button>
+        </Link>
         <details className="more-actions">
           <summary>更多：合并 / 拆分 / 撤销</summary>
-          <p>纠错操作将在商机库模块提供。</p>
+          <div className="workbench-correction-links">
+            <Link href={`/opportunities?opportunityId=${encodeURIComponent(opportunity.id)}&action=merge`}>合并</Link>
+            <Link href={`/opportunities?opportunityId=${encodeURIComponent(opportunity.id)}&action=split`}>拆分</Link>
+            <Link href={`/opportunities?opportunityId=${encodeURIComponent(opportunity.id)}`}>撤销</Link>
+          </div>
         </details>
       </div>
     </article>

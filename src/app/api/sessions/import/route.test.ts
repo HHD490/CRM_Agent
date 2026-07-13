@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TranscriptSegment } from "@/lib/domain/types";
+import { GET as listOpportunities } from "@/app/api/opportunities/route";
 import { GET as getSession } from "@/app/api/sessions/[sessionId]/route";
 import {
   GET as getAudio,
@@ -399,6 +400,22 @@ describe.sequential("recording import route", () => {
     };
     expect(complete.session.opportunities).toHaveLength(1);
     expect(complete.session.opportunities[0]?.id).not.toBe("opportunity-1");
+
+    const library = await withRuntime(runtime, () => listOpportunities());
+    expect(library.status).toBe(200);
+    expect(await library.json()).toEqual([
+      expect.objectContaining({
+        id: complete.session.opportunities[0]?.id,
+        source: expect.objectContaining({ sourceType: "replay" }),
+        fields: expect.objectContaining({
+          budget: expect.objectContaining({ raw: "五十万", amountMin: 500_000 }),
+        }),
+        history: expect.arrayContaining([
+          expect.objectContaining({ type: "opportunity_created" }),
+          expect.objectContaining({ type: "field_updated", field: "budget" }),
+        ]),
+      }),
+    ]);
   });
 
   it("rejects replay trust markers outside replay mode before durable state", async () => {
