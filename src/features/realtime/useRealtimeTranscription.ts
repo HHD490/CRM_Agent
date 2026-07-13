@@ -55,7 +55,6 @@ interface TurnState {
 
 interface QueuedCompletion {
   itemId: string;
-  sequence: number;
   speaker: ActiveSpeaker;
   startMs: number;
   endMs: number;
@@ -64,6 +63,7 @@ interface QueuedCompletion {
 }
 
 interface ActiveResources {
+  generation: number;
   stream: RealtimeMediaStream;
   peer: RealtimePeerConnection;
   channel: RealtimeDataChannel;
@@ -72,6 +72,16 @@ interface ActiveResources {
   onChannelClose: RealtimeEventListener;
   onConnectionStateChange: RealtimeEventListener;
   onDataAvailable: RealtimeEventListener;
+  intentionalClose: boolean;
+  disposePromise?: Promise<void>;
+}
+
+interface PendingCompletion {
+  entry: QueuedCompletion;
+  timer: ReturnType<typeof setTimeout>;
+  ready: Promise<void>;
+  release: () => void;
+  cancelled: boolean;
 }
 
 function errorMessage(prefix: string): string {
@@ -104,15 +114,15 @@ export function useRealtimeTranscription({
   const statusRef = useRef<RealtimeStatus>("idle");
   const activeSpeakerRef = useRef<ActiveSpeaker>("customer");
   const resourcesRef = useRef<ActiveResources | null>(null);
-  const manualCleanupRef = useRef(false);
+  const connectionGenerationRef = useRef(0);
+  const lastStartedSessionIdRef = useRef<string | null>(null);
   const recordingStartedAtRef = useRef<number | null>(null);
   const recordedChunksRef = useRef<Blob[]>([]);
   const recordedMimeRef = useRef("audio/webm");
   const turnsRef = useRef(new Map<string, TurnState>());
   const completedItemsRef = useRef(new Set<string>());
-  const pendingRef = useRef(new Map<string, { entry: QueuedCompletion; timer: ReturnType<typeof setTimeout> }>());
-  const readyRef = useRef<QueuedCompletion[]>([]);
-  const processingRef = useRef<Promise<void> | null>(null);
+  const pendingRef = useRef(new Map<string, PendingCompletion>());
+  const mutationChainRef = useRef<Promise<void>>(Promise.resolve());
   const sequenceRef = useRef(0);
   const lastAppliedSequenceRef = useRef(0);
   const currentPartialItemRef = useRef<string | null>(null);
@@ -145,56 +155,65 @@ export function useRealtimeTranscription({
     });
   }, [environmentRef, onProjectionRef]);
 
-  const drainQueue = useCallback((): Promise<void> => {
-    if (processingRef.current) return processingRef.current;
-    const processing = (async () => {
-      while (readyRef.current.length > 0) {
-        const entry = readyRef.current.shift()!;
-        const segment = {
-          id: realtimeSegmentId(sessionId, entry.itemId),
-          sessionId,
-          speaker: entry.speaker === "sales" ? "manual_sales" : "manual_customer",
-          role: "unknown" as const,
-          startMs: entry.startMs,
-          endMs: entry.endMs,
-          text: entry.transcript,
-          isFinal: true as const,
-          confidence: null,
-        };
-        try {
-          const response = await environmentRef.current.fetch(
-            `/api/sessions/${encodeURIComponent(sessionId)}/segments`,
-            {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(segment),
-            },
-          );
-          if (!response.ok) throw new Error("segment persistence failed");
-          const projection: unknown = await response.json();
-          applyProjection(projection, entry.sequence, entry.itemId, entry.finalizedAtMs);
-        } catch {
-          appendError(errorMessage("稳定转写保存失败"));
-        }
-      }
-    })();
-    processingRef.current = processing;
-    void processing.finally(() => {
-      if (processingRef.current === processing) processingRef.current = null;
-    });
-    return processing;
-  }, [appendError, applyProjection, environmentRef, sessionId]);
+  const enqueueMutation = useCallback(<Value,>(
+    mutation: () => Promise<Value>,
+  ): Promise<Value> => {
+    const operation = mutationChainRef.current.then(mutation, mutation);
+    mutationChainRef.current = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }, []);
 
   const queueCompletion = useCallback((entry: QueuedCompletion) => {
-    const timer = setTimeout(() => {
-      const pending = pendingRef.current.get(entry.itemId);
-      if (!pending || pending.entry !== entry) return;
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => { release = resolve; });
+    const pending: PendingCompletion = {
+      entry,
+      ready,
+      release,
+      cancelled: false,
+      timer: setTimeout(release, 1_500),
+    };
+    pendingRef.current.set(entry.itemId, pending);
+    void enqueueMutation(async () => {
+      await pending.ready;
       pendingRef.current.delete(entry.itemId);
-      readyRef.current.push(entry);
-      void drainQueue();
-    }, 1_500);
-    pendingRef.current.set(entry.itemId, { entry, timer });
-  }, [drainQueue]);
+      if (pending.cancelled) return;
+      const segment = {
+        id: realtimeSegmentId(sessionId, entry.itemId),
+        sessionId,
+        speaker: entry.speaker === "sales" ? "manual_sales" : "manual_customer",
+        role: "unknown" as const,
+        startMs: entry.startMs,
+        endMs: entry.endMs,
+        text: entry.transcript,
+        isFinal: true as const,
+        confidence: null,
+      };
+      try {
+        const response = await environmentRef.current.fetch(
+          `/api/sessions/${encodeURIComponent(sessionId)}/segments`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(segment),
+          },
+        );
+        if (!response.ok) throw new Error("segment persistence failed");
+        const projection: unknown = await response.json();
+        applyProjection(
+          projection,
+          ++sequenceRef.current,
+          entry.itemId,
+          entry.finalizedAtMs,
+        );
+      } catch {
+        appendError(errorMessage("稳定转写保存失败"));
+      }
+    });
+  }, [appendError, applyProjection, enqueueMutation, environmentRef, sessionId]);
 
   const stopRecorder = useCallback(async (recorder: RealtimeMediaRecorder) => {
     if (recorder.state === "inactive") return;
@@ -208,23 +227,51 @@ export function useRealtimeTranscription({
     });
   }, []);
 
-  const cleanupConnection = useCallback(async () => {
-    const resources = resourcesRef.current;
-    if (!resources) return;
-    resourcesRef.current = null;
-    manualCleanupRef.current = true;
+  const disposeResources = useCallback((resources: ActiveResources): Promise<void> => {
+    if (resources.disposePromise) return resources.disposePromise;
+    resources.intentionalClose = true;
+    if (resourcesRef.current === resources) resourcesRef.current = null;
     resources.channel.removeEventListener("message", resources.onMessage);
     resources.channel.removeEventListener("close", resources.onChannelClose);
     resources.peer.removeEventListener(
       "connectionstatechange",
       resources.onConnectionStateChange,
     );
-    await stopRecorder(resources.recorder);
-    resources.recorder.removeEventListener("dataavailable", resources.onDataAvailable);
-    for (const track of resources.stream.getTracks()) track.stop();
-    resources.channel.close();
-    resources.peer.close();
-    manualCleanupRef.current = false;
+    resources.disposePromise = (async () => {
+      try {
+        await stopRecorder(resources.recorder);
+      } catch {
+        // Resource teardown still continues when a browser recorder is already broken.
+      } finally {
+        resources.recorder.removeEventListener("dataavailable", resources.onDataAvailable);
+        for (const track of resources.stream.getTracks()) track.stop();
+        resources.channel.close();
+        resources.peer.close();
+      }
+    })();
+    return resources.disposePromise;
+  }, [stopRecorder]);
+
+  const cleanupConnection = useCallback(async () => {
+    const resources = resourcesRef.current;
+    if (resources) await disposeResources(resources);
+  }, [disposeResources]);
+
+  const disposeUnpublished = useCallback(async (input: {
+    stream?: RealtimeMediaStream;
+    peer?: RealtimePeerConnection;
+    channel?: RealtimeDataChannel;
+    recorder?: RealtimeMediaRecorder;
+  }) => {
+    try {
+      if (input.recorder) await stopRecorder(input.recorder);
+    } catch {
+      // Unpublished tracks and peer resources still need deterministic disposal.
+    } finally {
+      for (const track of input.stream?.getTracks() ?? []) track.stop();
+      input.channel?.close();
+      input.peer?.close();
+    }
   }, [stopRecorder]);
 
   const setActiveSpeaker = useCallback((speaker: ActiveSpeaker) => {
@@ -233,25 +280,38 @@ export function useRealtimeTranscription({
   }, []);
 
   const start = useCallback(async () => {
+    const generation = ++connectionGenerationRef.current;
     const env = environmentRef.current;
+    const isCurrent = () =>
+      mountedRef.current && connectionGenerationRef.current === generation;
     if (!env.getUserMedia) {
-      appendError("当前浏览器无法访问麦克风");
-      updateStatus("disconnected");
+      if (isCurrent()) {
+        appendError("当前浏览器无法访问麦克风");
+        updateStatus("disconnected");
+      }
       return;
     }
     if (!env.createPeerConnection) {
-      appendError("当前浏览器不支持 WebRTC");
-      updateStatus("disconnected");
+      if (isCurrent()) {
+        appendError("当前浏览器不支持 WebRTC");
+        updateStatus("disconnected");
+      }
       return;
     }
     if (!env.createMediaRecorder) {
-      appendError("当前浏览器不支持本地录音");
-      updateStatus("disconnected");
+      if (isCurrent()) {
+        appendError("当前浏览器不支持本地录音");
+        updateStatus("disconnected");
+      }
       return;
     }
 
-    const reconnecting = statusRef.current === "disconnected";
-    if (!reconnecting) {
+    const startsFreshSession =
+      lastStartedSessionIdRef.current !== sessionId ||
+      statusRef.current === "idle" ||
+      statusRef.current === "stopped";
+    lastStartedSessionIdRef.current = sessionId;
+    if (startsFreshSession) {
       recordedChunksRef.current = [];
       completedItemsRef.current.clear();
       turnsRef.current.clear();
@@ -262,14 +322,30 @@ export function useRealtimeTranscription({
     setError(null);
     setPartialText("");
     updateStatus("connecting");
+    let unpublished: {
+      stream?: RealtimeMediaStream;
+      peer?: RealtimePeerConnection;
+      channel?: RealtimeDataChannel;
+      recorder?: RealtimeMediaRecorder;
+    } = {};
+    let resources: ActiveResources | null = null;
     try {
       await cleanupConnection();
+      if (!isCurrent()) return;
       const stream = await env.getUserMedia({ audio: true });
+      unpublished.stream = stream;
+      if (!isCurrent()) {
+        await disposeUnpublished(unpublished);
+        return;
+      }
       const peer = env.createPeerConnection();
+      unpublished.peer = peer;
       for (const track of stream.getTracks()) peer.addTrack(track, stream);
       const channel = peer.createDataChannel("oai-events");
+      unpublished.channel = channel;
       const requestedMime = selectedRecorderMime(env);
       const recorder = env.createMediaRecorder(stream, requestedMime);
+      unpublished.recorder = recorder;
       recordedMimeRef.current = recorder.mimeType || requestedMime || "audio/webm";
       if (recordingStartedAtRef.current === null) recordingStartedAtRef.current = env.now();
 
@@ -314,7 +390,6 @@ export function useRealtimeTranscription({
         if (!transcript) return;
         queueCompletion({
           itemId: event.itemId,
-          sequence: ++sequenceRef.current,
           speaker: turn.speaker,
           startMs: turn.startMs,
           endMs: Math.max(turn.startMs, elapsed),
@@ -322,22 +397,35 @@ export function useRealtimeTranscription({
           finalizedAtMs,
         });
       };
-      const onConnectionStateChange: RealtimeEventListener = () => {
+      const disconnectCurrentResources = () => {
         if (
-          manualCleanupRef.current ||
-          !["failed", "disconnected"].includes(peer.connectionState)
+          !resources ||
+          resources.intentionalClose ||
+          resourcesRef.current !== resources ||
+          connectionGenerationRef.current !== resources.generation
         ) return;
-        void cleanupConnection().finally(() => updateStatus("disconnected"));
+        resourcesRef.current = null;
+        void disposeResources(resources).finally(() => {
+          if (
+            mountedRef.current &&
+            connectionGenerationRef.current === generation
+          ) updateStatus("disconnected");
+        });
+      };
+      const onConnectionStateChange: RealtimeEventListener = () => {
+        if (["failed", "disconnected"].includes(peer.connectionState)) {
+          disconnectCurrentResources();
+        }
       };
       const onChannelClose: RealtimeEventListener = () => {
-        if (manualCleanupRef.current) return;
-        void cleanupConnection().finally(() => updateStatus("disconnected"));
+        disconnectCurrentResources();
       };
       recorder.addEventListener("dataavailable", onDataAvailable);
       channel.addEventListener("message", onMessage);
       channel.addEventListener("close", onChannelClose);
       peer.addEventListener("connectionstatechange", onConnectionStateChange);
-      resourcesRef.current = {
+      resources = {
+        generation,
         stream,
         peer,
         channel,
@@ -346,71 +434,119 @@ export function useRealtimeTranscription({
         onChannelClose,
         onConnectionStateChange,
         onDataAvailable,
+        intentionalClose: false,
       };
+      resourcesRef.current = resources;
+      unpublished = {};
 
       const offer = await peer.createOffer();
+      if (!isCurrent() || resourcesRef.current !== resources) {
+        await disposeResources(resources);
+        return;
+      }
       if (!offer.sdp) throw new Error("WebRTC offer did not include SDP");
       await peer.setLocalDescription(offer);
+      if (!isCurrent() || resourcesRef.current !== resources) {
+        await disposeResources(resources);
+        return;
+      }
       const response = await env.fetch("/api/realtime/call", {
         method: "POST",
         headers: { "Content-Type": "application/sdp" },
         body: offer.sdp,
       });
+      if (!isCurrent() || resourcesRef.current !== resources) {
+        await disposeResources(resources);
+        return;
+      }
       if (!response.ok) throw new Error("Realtime call creation failed");
       const answer = await response.text();
+      if (!isCurrent() || resourcesRef.current !== resources) {
+        await disposeResources(resources);
+        return;
+      }
       await peer.setRemoteDescription({ type: "answer", sdp: answer });
+      if (!isCurrent() || resourcesRef.current !== resources) {
+        await disposeResources(resources);
+        return;
+      }
       recorder.start();
       updateStatus("connected");
     } catch {
-      await cleanupConnection();
-      appendError("实时转写连接失败，请重试");
-      updateStatus("disconnected");
-    }
-  }, [appendError, cleanupConnection, environmentRef, queueCompletion, updateStatus]);
-
-  const stop = useCallback(async () => {
-    updateStatus("stopping");
-    await cleanupConnection();
-    for (const { entry, timer } of pendingRef.current.values()) {
-      clearTimeout(timer);
-      readyRef.current.push(entry);
-    }
-    pendingRef.current.clear();
-    await drainQueue();
-
-    const env = environmentRef.current;
-    if (recordedChunksRef.current.length > 0) {
-      const audio = new Blob(recordedChunksRef.current, { type: recordedMimeRef.current });
-      try {
-        const response = await env.fetch(`/api/sessions/${encodeURIComponent(sessionId)}/audio`, {
-          method: "PUT",
-          headers: { "Content-Type": audio.type || "audio/webm" },
-          body: audio,
-        });
-        if (!response.ok) throw new Error("audio upload failed");
-      } catch {
-        appendError(errorMessage("音频证据不可用"));
+      if (resources) await disposeResources(resources);
+      else await disposeUnpublished(unpublished);
+      if (isCurrent()) {
+        appendError("实时转写连接失败，请重试");
+        updateStatus("disconnected");
       }
     }
+  }, [
+    appendError,
+    cleanupConnection,
+    disposeResources,
+    disposeUnpublished,
+    environmentRef,
+    queueCompletion,
+    sessionId,
+    updateStatus,
+  ]);
 
-    try {
-      const finalizedAtMs = env.now();
-      const response = await env.fetch(
-        `/api/sessions/${encodeURIComponent(sessionId)}/reconcile`,
-        { method: "POST" },
-      );
-      if (!response.ok) throw new Error("reconciliation failed");
-      const projection: unknown = await response.json();
-      applyProjection(projection, ++sequenceRef.current, null, finalizedAtMs);
-    } catch {
-      appendError(errorMessage("会话收口失败"));
+  const stop = useCallback(async () => {
+    const generation = ++connectionGenerationRef.current;
+    updateStatus("stopping");
+    await cleanupConnection();
+    if (connectionGenerationRef.current !== generation) return;
+    for (const pending of pendingRef.current.values()) {
+      const { timer } = pending;
+      clearTimeout(timer);
+      pending.release();
     }
-    updateStatus("stopped");
-  }, [appendError, applyProjection, cleanupConnection, drainQueue, environmentRef, sessionId, updateStatus]);
+    await enqueueMutation(async () => {
+      const env = environmentRef.current;
+      if (recordedChunksRef.current.length > 0) {
+        const audio = new Blob(recordedChunksRef.current, { type: recordedMimeRef.current });
+        try {
+          const response = await env.fetch(`/api/sessions/${encodeURIComponent(sessionId)}/audio`, {
+            method: "PUT",
+            headers: { "Content-Type": audio.type || "audio/webm" },
+            body: audio,
+          });
+          if (!response.ok) throw new Error("audio upload failed");
+        } catch {
+          appendError(errorMessage("音频证据不可用"));
+        }
+      }
+
+      try {
+        const finalizedAtMs = env.now();
+        const response = await env.fetch(
+          `/api/sessions/${encodeURIComponent(sessionId)}/reconcile`,
+          { method: "POST" },
+        );
+        if (!response.ok) throw new Error("reconciliation failed");
+        const projection: unknown = await response.json();
+        applyProjection(projection, ++sequenceRef.current, null, finalizedAtMs);
+      } catch {
+        appendError(errorMessage("会话收口失败"));
+      }
+    });
+    if (
+      mountedRef.current &&
+      connectionGenerationRef.current === generation
+    ) updateStatus("stopped");
+  }, [
+    appendError,
+    applyProjection,
+    cleanupConnection,
+    enqueueMutation,
+    environmentRef,
+    sessionId,
+    updateStatus,
+  ]);
 
   const updateSpeakerMap = useCallback(async (
     next: Record<string, "sales" | "customer" | "unknown">,
-  ) => {
+  ) => enqueueMutation(async () => {
     const env = environmentRef.current;
     const patch = await env.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
       method: "PATCH",
@@ -425,17 +561,20 @@ export function useRealtimeTranscription({
     const projection: unknown = await response.json();
     const timestamp = env.now();
     applyProjection(projection, ++sequenceRef.current, null, timestamp);
-  }, [applyProjection, environmentRef, sessionId]);
+  }), [applyProjection, enqueueMutation, environmentRef, sessionId]);
 
   useEffect(() => {
     mountedRef.current = true;
     const pending = pendingRef.current;
     return () => {
       mountedRef.current = false;
-      manualCleanupRef.current = true;
-      for (const { timer } of pending.values()) clearTimeout(timer);
+      connectionGenerationRef.current += 1;
+      for (const completion of pending.values()) {
+        completion.cancelled = true;
+        clearTimeout(completion.timer);
+        completion.release();
+      }
       pending.clear();
-      readyRef.current = [];
       void cleanupConnection();
     };
   }, [cleanupConnection, sessionId]);

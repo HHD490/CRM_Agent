@@ -1,3 +1,4 @@
+import { StrictMode, type ReactNode } from "react";
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -113,6 +114,22 @@ function response(body: unknown, status = 200, headers?: HeadersInit): Response 
     : Response.json(body, { status, headers });
 }
 
+function deferred<Value>() {
+  let resolve!: (value: Value) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<Value>((onResolve, onReject) => {
+    resolve = onResolve;
+    reject = onReject;
+  });
+  return { promise, resolve, reject };
+}
+
+function trackedStream() {
+  const stop = vi.fn();
+  const stream: RealtimeMediaStream = { getTracks: () => [{ stop }] };
+  return { stream, stop };
+}
+
 function createHarness(options: {
   supportedMimes?: string[];
   fetch?: RealtimeEnvironment["fetch"];
@@ -198,6 +215,152 @@ afterEach(() => {
 });
 
 describe("useRealtimeTranscription", () => {
+  it("cancels a connecting generation stopped during getUserMedia", async () => {
+    const media = deferred<RealtimeMediaStream>();
+    const track = trackedStream();
+    const harness = createHarness();
+    harness.environment.getUserMedia = () => media.promise;
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+
+    let starting!: Promise<void>;
+    act(() => { starting = result.current.start(); });
+    await flushMicrotasks();
+    expect(result.current.status).toBe("connecting");
+    await act(() => result.current.stop());
+    expect(result.current.status).toBe("stopped");
+
+    await act(async () => {
+      media.resolve(track.stream);
+      await starting;
+    });
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(harness.peers).toHaveLength(0);
+    expect((harness.fetch as ReturnType<typeof vi.fn>).mock.calls.some(
+      ([input]) => String(input).endsWith("/realtime/call"),
+    )).toBe(false);
+    expect(result.current.status).toBe("stopped");
+  });
+
+  it("cancels a connecting generation stopped during SDP exchange", async () => {
+    const answer = deferred<Response>();
+    const fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> =>
+      String(input).endsWith("/realtime/call")
+        ? answer.promise
+        : response({ sessionId: "session-1" }),
+    );
+    const harness = createHarness({ fetch });
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+
+    let starting!: Promise<void>;
+    act(() => { starting = result.current.start(); });
+    await flushMicrotasks();
+    expect(harness.peers).toHaveLength(1);
+    await act(() => result.current.stop());
+    expect(harness.peers[0]?.closed).toBe(true);
+    expect(result.current.status).toBe("stopped");
+
+    await act(async () => {
+      answer.resolve(response("answer"));
+      await starting;
+    });
+    expect(harness.recorders[0]?.recorder.state).toBe("inactive");
+    expect(result.current.status).toBe("stopped");
+  });
+
+  it("disposes unpublished media when unmounted during connect", async () => {
+    const media = deferred<RealtimeMediaStream>();
+    const track = trackedStream();
+    const harness = createHarness();
+    harness.environment.getUserMedia = () => media.promise;
+    const hook = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    let starting!: Promise<void>;
+    act(() => { starting = hook.result.current.start(); });
+    await flushMicrotasks();
+    hook.unmount();
+
+    media.resolve(track.stream);
+    await starting;
+    expect(track.stop).toHaveBeenCalledTimes(1);
+    expect(harness.peers).toHaveLength(0);
+  });
+
+  it("lets only the newest repeated start publish resources", async () => {
+    const firstMedia = deferred<RealtimeMediaStream>();
+    const secondMedia = deferred<RealtimeMediaStream>();
+    const firstTrack = trackedStream();
+    const secondTrack = trackedStream();
+    let calls = 0;
+    const harness = createHarness();
+    harness.environment.getUserMedia = () => {
+      calls += 1;
+      return calls === 1 ? firstMedia.promise : secondMedia.promise;
+    };
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+
+    let firstStart!: Promise<void>;
+    let secondStart!: Promise<void>;
+    act(() => { firstStart = result.current.start(); });
+    await flushMicrotasks();
+    act(() => { secondStart = result.current.start(); });
+    await flushMicrotasks();
+
+    await act(async () => {
+      secondMedia.resolve(secondTrack.stream);
+      await secondStart;
+    });
+    expect(result.current.status).toBe("connected");
+    expect(harness.peers).toHaveLength(1);
+
+    await act(async () => {
+      firstMedia.resolve(firstTrack.stream);
+      await firstStart;
+    });
+    expect(firstTrack.stop).toHaveBeenCalledTimes(1);
+    expect(secondTrack.stop).not.toHaveBeenCalled();
+    expect(harness.peers).toHaveLength(1);
+    expect(result.current.status).toBe("connected");
+  });
+
+  it("handles a genuine channel close after StrictMode setup cleanup", async () => {
+    const harness = createHarness();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <StrictMode>{children}</StrictMode>
+    );
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+      { wrapper },
+    );
+    await act(() => result.current.start());
+    act(() => harness.peers[0]!.channel.remoteClose());
+    await flushMicrotasks();
+    expect(result.current.status).toBe("disconnected");
+    expect(harness.peers[0]?.closed).toBe(true);
+  });
+
+  it("handles a genuine channel close after a session change", async () => {
+    const harness = createHarness();
+    const hook = renderHook(
+      ({ sessionId }) => useRealtimeTranscription({ sessionId, environment: harness.environment }),
+      { initialProps: { sessionId: "session-1" } },
+    );
+    await act(() => hook.result.current.start());
+    hook.rerender({ sessionId: "session-2" });
+    await flushMicrotasks();
+    await act(() => hook.result.current.start());
+    act(() => harness.peers.at(-1)!.channel.remoteClose());
+    await flushMicrotasks();
+    expect(hook.result.current.status).toBe("disconnected");
+    expect(harness.peers.at(-1)?.closed).toBe(true);
+  });
+
   it("shows current partial events but posts only completed items after 1.5 seconds", async () => {
     vi.useFakeTimers();
     let now = 10_000;
@@ -257,7 +420,8 @@ describe("useRealtimeTranscription", () => {
     vi.useFakeTimers();
     let releaseFirst!: (value: Response) => void;
     const firstSegment = new Promise<Response>((resolve) => { releaseFirst = resolve; });
-    const fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+      void _init;
       const url = String(input);
       if (url.endsWith("/realtime/call")) return response("answer");
       if (url.endsWith("/segments") && segmentCalls(fetch).length === 1) return firstSegment;
@@ -295,11 +459,12 @@ describe("useRealtimeTranscription", () => {
     ]);
   });
 
-  it("does not apply an older in-flight segment projection after a newer reconciliation", async () => {
+  it("waits for an in-flight segment projection before a newer reconciliation", async () => {
     vi.useFakeTimers();
     let releaseSegment!: (value: Response) => void;
     const pendingSegment = new Promise<Response>((resolve) => { releaseSegment = resolve; });
-    const fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+      void _init;
       const url = String(input);
       if (url.endsWith("/realtime/call")) return response("answer");
       if (url.endsWith("/segments")) return pendingSegment;
@@ -321,18 +486,79 @@ describe("useRealtimeTranscription", () => {
     await flushMicrotasks();
     expect(segmentCalls(fetch)).toHaveLength(1);
 
-    await act(() => result.current.updateSpeakerMap({
-      manual_sales: "sales",
-      manual_customer: "customer",
-    }));
+    let mapping!: Promise<void>;
+    act(() => {
+      mapping = result.current.updateSpeakerMap({
+        manual_sales: "sales",
+        manual_customer: "customer",
+      });
+    });
+    await flushMicrotasks();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+
+    releaseSegment(response({ marker: "segment" }));
+    await act(async () => mapping);
     expect(applied).toEqual([
+      { sequence: 1, projection: { marker: "segment" } },
       { sequence: 2, projection: { marker: "newer-reconciliation" } },
     ]);
+  });
 
-    releaseSegment(response({ marker: "stale-segment" }));
+  it("serializes pending and in-flight completions around a speaker-map mutation", async () => {
+    vi.useFakeTimers();
+    const firstSegment = deferred<Response>();
+    let segmentNumber = 0;
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/segments")) {
+        segmentNumber += 1;
+        return segmentNumber === 1
+          ? firstSegment.promise
+          : response({ marker: "segment-2" });
+      }
+      if (init?.method === "PATCH") return response({ marker: "mapping-patch" });
+      if (url.endsWith("/reconcile")) return response({ marker: "mapping-reconcile" });
+      return response({});
+    });
+    const harness = createHarness({ fetch });
+    const applied: Array<{ sequence: number; projection: unknown }> = [];
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        environment: harness.environment,
+        onProjection: ({ sequence, projection }) => applied.push({ sequence, projection }),
+      }),
+    );
+    await act(() => result.current.start());
+    act(() => emitCompleted(harness.peers[0]!, "item-1", "映射前完成"));
+    let mapping!: Promise<void>;
+    act(() => {
+      mapping = result.current.updateSpeakerMap({
+        manual_sales: "sales",
+        manual_customer: "customer",
+      });
+      emitCompleted(harness.peers[0]!, "item-2", "映射后完成");
+    });
     await flushMicrotasks();
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(1);
+    expect(fetch.mock.calls.some(([, init]) => init?.method === "PATCH")).toBe(false);
+
+    firstSegment.resolve(response({ marker: "segment-1" }));
+    await act(async () => mapping);
+    await flushMicrotasks();
+    const mutationOrder = fetch.mock.calls
+      .filter(([input]) => !String(input).endsWith("/realtime/call"))
+      .map(([input, init]) => init?.method === "PATCH" ? "PATCH" : String(input).split("/").at(-1));
+    expect(mutationOrder).toEqual(["segments", "PATCH", "reconcile", "segments"]);
     expect(applied).toEqual([
-      { sequence: 2, projection: { marker: "newer-reconciliation" } },
+      { sequence: 1, projection: { marker: "segment-1" } },
+      { sequence: 2, projection: { marker: "mapping-reconcile" } },
+      { sequence: 3, projection: { marker: "segment-2" } },
     ]);
   });
 
