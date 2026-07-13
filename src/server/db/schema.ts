@@ -22,6 +22,9 @@ export const sessions = sqliteTable(
     status: text("status").notNull(),
     speakerMapJson: text("speaker_map_json").notNull().default("{}"),
     rollingSummary: text("rolling_summary").notNull().default(""),
+    reconciliationRequired: integer("reconciliation_required", { mode: "boolean" })
+      .notNull()
+      .default(false),
     audioPath: text("audio_path"),
     createdAt: text("created_at").notNull(),
     endedAt: text("ended_at"),
@@ -38,6 +41,11 @@ export const transcriptSegments = sqliteTable(
       .references(() => sessions.id, { onDelete: "cascade" }),
     startMs: integer("start_ms").notNull(),
     role: text("role", { enum: ["sales", "customer", "unknown"] }).notNull(),
+    analysisStatus: text("analysis_status", {
+      enum: ["pending", "completed", "failed"],
+    })
+      .notNull()
+      .default("pending"),
     segmentJson: text("segment_json").notNull(),
   },
   (table) => [

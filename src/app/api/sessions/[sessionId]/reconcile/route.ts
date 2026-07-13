@@ -12,7 +12,9 @@ export async function POST(_request: Request, context: RouteContext): Promise<Re
     if (!app.repositories.sessions.get(sessionId)) {
       throw new ApiRouteError(404, "not_found", `Session not found: ${sessionId}`);
     }
+    app.repositories.sessions.setReconciliationRequired(sessionId, true);
     await app.orchestrator.reconcile(sessionId);
+    app.repositories.sessions.setReconciliationRequired(sessionId, false);
     return Response.json(sessionProjection(app, sessionId));
   });
 }

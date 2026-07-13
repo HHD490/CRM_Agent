@@ -55,8 +55,27 @@ export class SessionOrchestrator {
     if (!this.repositories.sessions.get(sessionId)) {
       throw new Error(`Session not found: ${sessionId}`);
     }
-    this.repositories.segments.insert({ ...segment, sessionId });
-    await this.analyzeAndApply(sessionId, false);
+    const result = this.repositories.segments.insertOrGet({ ...segment, sessionId });
+    if (result.kind === "conflict") {
+      throw new Error(`Segment content conflict: ${segment.id}`);
+    }
+    if (result.segment.analysisStatus === "completed") return;
+    await this.analyzePersistedSegment(sessionId, segment.id);
+  }
+
+  async analyzePersistedSegment(sessionId: string, segmentId: string): Promise<void> {
+    const segment = this.repositories.segments.get(segmentId);
+    if (!segment || segment.sessionId !== sessionId) {
+      throw new Error(`Segment not found: ${segmentId}`);
+    }
+    if (segment.analysisStatus === "completed") return;
+    try {
+      await this.analyzeAndApply(sessionId, false);
+      this.repositories.segments.setAnalysisStatus(segmentId, "completed");
+    } catch (error) {
+      this.repositories.segments.setAnalysisStatus(segmentId, "failed");
+      throw error;
+    }
   }
 
   async reconcile(sessionId: string): Promise<void> {

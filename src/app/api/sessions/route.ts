@@ -17,6 +17,7 @@ export async function POST(request: Request): Promise<Response> {
       status: "active",
       speakerMap: {},
       rollingSummary: "",
+      reconciliationRequired: false,
       audioPath: null,
       createdAt: app.now(),
       endedAt: null,

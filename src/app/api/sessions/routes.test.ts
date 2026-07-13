@@ -311,6 +311,66 @@ describe.sequential("session and opportunity API routes", () => {
     });
   });
 
+  it("marks failed segment analysis and retries identical content to completion", async () => {
+    const analyze = vi.fn()
+      .mockRejectedValueOnce(new Error("provider down"))
+      .mockResolvedValueOnce({
+        detectedDomain: "general" as const,
+        rollingSummary: "recovered",
+        suggestions: [],
+      });
+    const runtime = testRuntime({ analyze });
+    runtime.repositories.sessions.create({
+      id: "session-1", sourceType: "replay", title: "Replay", domain: "general",
+      domainMode: "auto", status: "active", speakerMap: {}, rollingSummary: "",
+      audioPath: null, createdAt: now, endedAt: null,
+    });
+
+    await inRuntime(runtime, async () => {
+      const first = await postSegment(request("/api/sessions/session-1/segments", "POST", segment()), params("sessionId", "session-1"));
+      expect(first.status).toBe(500);
+      expect(runtime.repositories.segments.get("segment-1")).toMatchObject({ analysisStatus: "failed" });
+
+      const retry = await postSegment(request("/api/sessions/session-1/segments", "POST", segment()), params("sessionId", "session-1"));
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toMatchObject({ transcript: [{ id: "segment-1", analysisStatus: "completed" }] });
+      expect(analyze).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("converges concurrent identical segments and conflicts concurrent changed content", async () => {
+    let releaseAnalysis!: () => void;
+    const analysisGate = new Promise<void>((resolve) => { releaseAnalysis = resolve; });
+    const analyze = vi.fn(async () => {
+      await analysisGate;
+      return { detectedDomain: "general" as const, rollingSummary: "done", suggestions: [] };
+    });
+    const runtime = testRuntime({ analyze });
+    runtime.repositories.sessions.create({
+      id: "session-1", sourceType: "replay", title: "Replay", domain: "general",
+      domainMode: "auto", status: "active", speakerMap: {}, rollingSummary: "",
+      audioPath: null, createdAt: now, endedAt: null,
+    });
+
+    await inRuntime(runtime, async () => {
+      const first = postSegment(request("/api/sessions/session-1/segments", "POST", segment()), params("sessionId", "session-1"));
+      await vi.waitFor(() => expect(analyze).toHaveBeenCalledTimes(1));
+      const identical = postSegment(request("/api/sessions/session-1/segments", "POST", segment()), params("sessionId", "session-1"));
+      const changed = await postSegment(request("/api/sessions/session-1/segments", "POST", segment({ text: "different" })), params("sessionId", "session-1"));
+      expect(changed.status).toBe(409);
+
+      releaseAnalysis();
+      const responses = await Promise.all([first, identical]);
+      expect(responses.map(({ status }) => status)).toEqual([200, 200]);
+      for (const response of responses) {
+        expect(await response.json()).toMatchObject({
+          transcript: [{ id: "segment-1", analysisStatus: "completed" }],
+        });
+      }
+      expect(analyze).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("reconciles after speaker or effective domain changes and supports explicit reconcile", async () => {
     const analyze = vi.fn(async () => ({ detectedDomain: "general" as const, rollingSummary: "done", suggestions: [] }));
     const runtime = testRuntime({ analyze });
@@ -338,6 +398,31 @@ describe.sequential("session and opportunity API routes", () => {
     });
   });
 
+  it("keeps reconciliation required after failure and identical PATCH retries it", async () => {
+    const analyze = vi.fn()
+      .mockRejectedValueOnce(new Error("provider down"))
+      .mockResolvedValueOnce({ detectedDomain: "general" as const, rollingSummary: "recovered", suggestions: [] });
+    const runtime = testRuntime({ analyze });
+    runtime.repositories.sessions.create({
+      id: "session-1", sourceType: "replay", title: "Replay", domain: "general",
+      domainMode: "auto", status: "active", speakerMap: {}, rollingSummary: "",
+      audioPath: null, createdAt: now, endedAt: null,
+    });
+    runtime.repositories.segments.insert(segment());
+
+    await inRuntime(runtime, async () => {
+      const body = { speakerMap: { "speaker-1": "customer" as const } };
+      const first = await patchSession(request("/api/sessions/session-1", "PATCH", body), params("sessionId", "session-1"));
+      expect(first.status).toBe(500);
+      expect(runtime.repositories.sessions.get("session-1")).toMatchObject({ reconciliationRequired: true });
+
+      const retry = await patchSession(request("/api/sessions/session-1", "PATCH", body), params("sessionId", "session-1"));
+      expect(retry.status).toBe(200);
+      expect(await retry.json()).toMatchObject({ reconciliationRequired: false });
+      expect(analyze).toHaveBeenCalledTimes(2);
+    });
+  });
+
   it("strictly patches canonical opportunity fields, locks changes, and lists projections", async () => {
     const runtime = testRuntime({ analyze: vi.fn() }, ["manual-event-1", "lock-event-1"]);
     runtime.repositories.sessions.create({
@@ -358,6 +443,11 @@ describe.sequential("session and opportunity API routes", () => {
 
       const protectedField = await patchOpportunity(request("/api/opportunities/opp-1", "PATCH", { fieldLocks: {} }), params("opportunityId", "opp-1"));
       expect(protectedField.status).toBe(400);
+
+      for (const emptyExtension of [{ enterpriseSoftware: {} }, { equipmentProcurement: {} }]) {
+        const empty = await patchOpportunity(request("/api/opportunities/opp-1", "PATCH", emptyExtension), params("opportunityId", "opp-1"));
+        expect(empty.status).toBe(400);
+      }
 
       const listed = await listOpportunities();
       expect(listed.status).toBe(200);

@@ -22,12 +22,29 @@ export interface RuntimeDependencies {
 
 export interface AppRuntime extends RuntimeDependencies {
   orchestrator: SessionOrchestrator;
+  analyzeSegment: (sessionId: string, segmentId: string) => Promise<void>;
 }
 
 export function createRuntime(dependencies: RuntimeDependencies): AppRuntime {
+  const orchestrator = new SessionOrchestrator(dependencies);
+  const inFlightSegmentAnalysis = new Map<string, Promise<void>>();
   return {
     ...dependencies,
-    orchestrator: new SessionOrchestrator(dependencies),
+    orchestrator,
+    analyzeSegment(sessionId, segmentId) {
+      const key = `${sessionId}:${segmentId}`;
+      const current = inFlightSegmentAnalysis.get(key);
+      if (current) return current;
+      const analysis = orchestrator
+        .analyzePersistedSegment(sessionId, segmentId)
+        .finally(() => {
+          if (inFlightSegmentAnalysis.get(key) === analysis) {
+            inFlightSegmentAnalysis.delete(key);
+          }
+        });
+      inFlightSegmentAnalysis.set(key, analysis);
+      return analysis;
+    },
   };
 }
 

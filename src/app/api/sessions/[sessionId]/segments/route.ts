@@ -13,14 +13,14 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       throw new ApiRouteError(404, "not_found", `Session not found: ${sessionId}`);
     }
     const candidate = normalizedSegment(await parseJson(request, finalSegmentSchema), sessionId);
-    const existing = app.repositories.segments.get(candidate.id);
-    if (existing) {
-      if (JSON.stringify(existing) !== JSON.stringify(candidate)) {
-        throw new ApiRouteError(409, "segment_conflict", `Segment ID already exists with different content: ${candidate.id}`);
-      }
+    const stored = app.repositories.segments.insertOrGet(candidate);
+    if (stored.kind === "conflict") {
+      throw new ApiRouteError(409, "segment_conflict", `Segment ID already exists with different content: ${candidate.id}`);
+    }
+    if (stored.segment.analysisStatus === "completed") {
       return Response.json(sessionProjection(app, sessionId));
     }
-    await app.orchestrator.acceptFinalSegment(sessionId, candidate);
+    await app.analyzeSegment(sessionId, candidate.id);
     return Response.json(sessionProjection(app, sessionId));
   });
 }

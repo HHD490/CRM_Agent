@@ -88,7 +88,14 @@ export const manualOpportunityFieldsSchema: z.ZodType<OpportunitySuggestionField
   owner: z.string().nullable(),
   enterpriseSoftware: enterpriseFieldsSchema,
   equipmentProcurement: equipmentFieldsSchema,
-}).partial().strict().refine((value) => Object.keys(value).length > 0, "empty update");
+}).partial().strict().refine((value) => {
+  const commonLeaves = Object.keys(value).filter(
+    (key) => key !== "enterpriseSoftware" && key !== "equipmentProcurement",
+  );
+  return commonLeaves.length > 0 ||
+    Object.keys(value.enterpriseSoftware ?? {}).length > 0 ||
+    Object.keys(value.equipmentProcurement ?? {}).length > 0;
+}, "empty update");
 
 export async function parseJson<Schema extends z.ZodType>(
   request: Request,

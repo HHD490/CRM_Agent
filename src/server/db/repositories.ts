@@ -41,6 +41,7 @@ const sessionSchema = z
     status: z.string().trim().min(1),
     speakerMap: speakerMapSchema,
     rollingSummary: z.string(),
+    reconciliationRequired: z.boolean().default(false),
     audioPath: z.string().nullable(),
     createdAt: z.string().trim().min(1),
     endedAt: z.string().nullable(),
@@ -60,8 +61,17 @@ const syncRecordSchema = z
   .strict();
 
 export type SessionRecord = z.infer<typeof sessionSchema>;
+export type SessionCreateRecord = z.input<typeof sessionSchema>;
 export type SyncRecord = z.infer<typeof syncRecordSchema>;
 export type OpportunityProjection = Opportunity & { possibleDuplicate: boolean };
+export type SegmentAnalysisStatus = "pending" | "completed" | "failed";
+export type TranscriptSegmentRecord = TranscriptSegment & {
+  analysisStatus: SegmentAnalysisStatus;
+};
+export type InsertOrGetSegmentResult = {
+  kind: "inserted" | "existing" | "conflict";
+  segment: TranscriptSegmentRecord;
+};
 export interface SessionAnalysisInput {
   domain: DomainId;
   domainMode: "auto" | "manual";
@@ -94,8 +104,25 @@ function toEvent(row: typeof opportunityEvents.$inferSelect): OpportunityEvent {
   return opportunityEventSchema.parse(parseJson(row.eventJson));
 }
 
-function toSegment(row: typeof transcriptSegments.$inferSelect): TranscriptSegment {
-  return transcriptSegmentSchema.parse(parseJson(row.segmentJson));
+function toSegment(row: typeof transcriptSegments.$inferSelect): TranscriptSegmentRecord {
+  return {
+    ...transcriptSegmentSchema.parse(parseJson(row.segmentJson)),
+    analysisStatus: row.analysisStatus,
+  };
+}
+
+function toDomainSegment(record: TranscriptSegmentRecord): TranscriptSegment {
+  return {
+    id: record.id,
+    sessionId: record.sessionId,
+    speaker: record.speaker,
+    role: record.role,
+    startMs: record.startMs,
+    endMs: record.endMs,
+    text: record.text,
+    isFinal: record.isFinal,
+    confidence: record.confidence,
+  };
 }
 
 function statusOf(opportunity: Opportunity): string {
@@ -117,7 +144,7 @@ function parseOpportunityInput(value: Opportunity): Opportunity {
 
 export function createRepositories(database: AppDatabase) {
   const sessionsRepository = {
-    create(input: SessionRecord): SessionRecord {
+    create(input: SessionCreateRecord): SessionRecord {
       const value = sessionSchema.parse(input);
       database
         .insert(sessions)
@@ -130,6 +157,7 @@ export function createRepositories(database: AppDatabase) {
           status: value.status,
           speakerMapJson: JSON.stringify(value.speakerMap),
           rollingSummary: value.rollingSummary,
+          reconciliationRequired: value.reconciliationRequired,
           audioPath: value.audioPath,
           createdAt: value.createdAt,
           endedAt: value.endedAt,
@@ -176,6 +204,14 @@ export function createRepositories(database: AppDatabase) {
         .run();
     },
 
+    setReconciliationRequired(id: string, reconciliationRequired: boolean): void {
+      database
+        .update(sessions)
+        .set({ reconciliationRequired })
+        .where(eq(sessions.id, id))
+        .run();
+    },
+
     setAudioPath(id: string, audioPath: string | null): void {
       database.update(sessions).set({ audioPath }).where(eq(sessions.id, id)).run();
     },
@@ -195,9 +231,9 @@ export function createRepositories(database: AppDatabase) {
         domain: session.domain,
         domainMode: session.domainMode,
         rollingSummary: session.rollingSummary,
-        segments: segmentsRepository.listBySession(sessionId).map((segment) => ({
-          ...segment,
-          role: session.speakerMap[segment.speaker] ?? "unknown",
+        segments: segmentsRepository.listBySession(sessionId).map((record) => ({
+          ...toDomainSegment(record),
+          role: session.speakerMap[record.speaker] ?? "unknown",
         })),
         opportunities: opportunitiesRepository.listBySession(sessionId),
         suppressedEvidenceIds: suppressedEvidenceRepository.listBySession(sessionId),
@@ -206,7 +242,7 @@ export function createRepositories(database: AppDatabase) {
   };
 
   const segmentsRepository = {
-    insert(input: TranscriptSegment): TranscriptSegment {
+    insert(input: TranscriptSegment): TranscriptSegmentRecord {
       const segment = transcriptSegmentSchema.parse(input);
       database
         .insert(transcriptSegments)
@@ -215,13 +251,37 @@ export function createRepositories(database: AppDatabase) {
           sessionId: segment.sessionId,
           startMs: segment.startMs,
           role: segment.role,
+          analysisStatus: "pending",
           segmentJson: JSON.stringify(segment),
         })
         .run();
-      return segment;
+      return { ...segment, analysisStatus: "pending" };
     },
 
-    get(id: string): TranscriptSegment | null {
+    insertOrGet(input: TranscriptSegment): InsertOrGetSegmentResult {
+      const segment = transcriptSegmentSchema.parse(input);
+      const result = database
+        .insert(transcriptSegments)
+        .values({
+          id: segment.id,
+          sessionId: segment.sessionId,
+          startMs: segment.startMs,
+          role: segment.role,
+          analysisStatus: "pending",
+          segmentJson: JSON.stringify(segment),
+        })
+        .onConflictDoNothing()
+        .run();
+      const stored = segmentsRepository.get(segment.id);
+      if (!stored) throw new Error(`Segment insert failed: ${segment.id}`);
+      const storedSegment = toDomainSegment(stored);
+      if (JSON.stringify(storedSegment) !== JSON.stringify(segment)) {
+        return { kind: "conflict", segment: stored };
+      }
+      return { kind: result.changes > 0 ? "inserted" : "existing", segment: stored };
+    },
+
+    get(id: string): TranscriptSegmentRecord | null {
       const row = database
         .select()
         .from(transcriptSegments)
@@ -230,7 +290,7 @@ export function createRepositories(database: AppDatabase) {
       return row ? toSegment(row) : null;
     },
 
-    listBySession(sessionId: string): TranscriptSegment[] {
+    listBySession(sessionId: string): TranscriptSegmentRecord[] {
       return database
         .select()
         .from(transcriptSegments)
@@ -238,6 +298,14 @@ export function createRepositories(database: AppDatabase) {
         .orderBy(asc(transcriptSegments.startMs), asc(transcriptSegments.id))
         .all()
         .map(toSegment);
+    },
+
+    setAnalysisStatus(id: string, analysisStatus: SegmentAnalysisStatus): void {
+      database
+        .update(transcriptSegments)
+        .set({ analysisStatus })
+        .where(eq(transcriptSegments.id, id))
+        .run();
     },
   };
 

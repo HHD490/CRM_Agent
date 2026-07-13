@@ -167,6 +167,49 @@ it("deletes snapshots removed by a transition", () => {
   ]);
 });
 
+it("atomically inserts pending normalized segments and returns identical or conflicting rows", () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
+  const segmentRepository = repositories.segments as unknown as {
+    insertOrGet(input: TranscriptSegment): {
+      kind: "inserted" | "existing" | "conflict";
+      segment: TranscriptSegment & { analysisStatus: "pending" | "completed" | "failed" };
+    };
+    setAnalysisStatus(id: string, status: "pending" | "completed" | "failed"): void;
+  };
+  expect(typeof segmentRepository.insertOrGet).toBe("function");
+
+  const normalized = { ...segment("segment-retry", 100), role: "unknown" as const };
+  expect(segmentRepository.insertOrGet(normalized)).toMatchObject({
+    kind: "inserted",
+    segment: { id: "segment-retry", role: "unknown", analysisStatus: "pending" },
+  });
+  expect(segmentRepository.insertOrGet(normalized)).toMatchObject({ kind: "existing" });
+  expect(segmentRepository.insertOrGet({ ...normalized, text: "changed" })).toMatchObject({ kind: "conflict" });
+
+  segmentRepository.setAnalysisStatus("segment-retry", "completed");
+  expect(repositories.segments.get("segment-retry")).toMatchObject({ analysisStatus: "completed" });
+});
+
+it("persists and clears the session reconciliation-required flag", () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
+  const sessions = repositories.sessions as typeof repositories.sessions & {
+    setReconciliationRequired(id: string, required: boolean): void;
+  };
+  expect(repositories.sessions.get("session-1")).toMatchObject({ reconciliationRequired: false });
+  expect(typeof sessions.setReconciliationRequired).toBe("function");
+  sessions.setReconciliationRequired("session-1", true);
+  expect(repositories.sessions.get("session-1")).toMatchObject({ reconciliationRequired: true });
+  sessions.setReconciliationRequired("session-1", false);
+  expect(repositories.sessions.get("session-1")).toMatchObject({ reconciliationRequired: false });
+});
+
+it("uses the documented production database fallback", async () => {
+  const client = await import("./client") as Record<string, unknown>;
+  expect(client.DEFAULT_DATABASE_URL).toBe("./data/crm-agent.db");
+});
+
 it("rolls back snapshot, deletion and suppression changes when an event ID is duplicated", () => {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
