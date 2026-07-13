@@ -126,7 +126,7 @@ export const syncRecords = sqliteTable(
     status: text("status").notNull(),
     externalId: text("external_id"),
     error: text("error"),
-    updatedAt: text("updated_at").notNull(),
+    syncedAt: text("synced_at").notNull(),
   },
   (table) => [
     index("sync_records_opportunity_idx").on(table.opportunityId),

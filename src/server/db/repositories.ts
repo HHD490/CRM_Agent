@@ -55,7 +55,7 @@ const syncRecordSchema = z
     status: z.string().trim().min(1),
     externalId: z.string().nullable(),
     error: z.string().nullable(),
-    updatedAt: z.string().trim().min(1),
+    syncedAt: z.string().trim().min(1),
   })
   .strict();
 
@@ -297,7 +297,7 @@ export function createRepositories(database: AppDatabase) {
             status: record.status,
             externalId: record.externalId,
             error: record.error,
-            updatedAt: record.updatedAt,
+            syncedAt: record.syncedAt,
           },
         })
         .run();
@@ -318,7 +318,17 @@ export function createRepositories(database: AppDatabase) {
         .select()
         .from(syncRecords)
         .where(eq(syncRecords.opportunityId, opportunityId))
-        .orderBy(asc(syncRecords.updatedAt), asc(syncRecords.id))
+        .orderBy(asc(syncRecords.syncedAt), asc(syncRecords.id))
+        .all()
+        .map((row) => syncRecordSchema.parse(row));
+    },
+
+    listByStatus(status: string): SyncRecord[] {
+      return database
+        .select()
+        .from(syncRecords)
+        .where(eq(syncRecords.status, status))
+        .orderBy(asc(syncRecords.syncedAt), asc(syncRecords.id))
         .all()
         .map((row) => syncRecordSchema.parse(row));
     },
@@ -329,6 +339,67 @@ export function createRepositories(database: AppDatabase) {
     const newEvents = transition.events.map((value) => opportunityEventSchema.parse(value));
 
     database.transaction((tx) => {
+      const preTransitionIds = new Set(
+        tx
+          .select({ id: opportunities.id })
+          .from(opportunities)
+          .where(eq(opportunities.sessionId, sessionId))
+          .all()
+          .map(({ id }) => id),
+      );
+      const priorEventIds = new Set(
+        tx
+          .select({ opportunityId: opportunityEvents.opportunityId })
+          .from(opportunityEvents)
+          .where(eq(opportunityEvents.sessionId, sessionId))
+          .all()
+          .map(({ opportunityId }) => opportunityId),
+      );
+      const activeIds = new Set(activeOpportunities.map(({ id }) => id));
+
+      for (const opportunity of activeOpportunities) {
+        const currentOwner = tx
+          .select({ sessionId: opportunities.sessionId })
+          .from(opportunities)
+          .where(eq(opportunities.id, opportunity.id))
+          .get();
+        const historicalOwners = tx
+          .select({ sessionId: opportunityEvents.sessionId })
+          .from(opportunityEvents)
+          .where(eq(opportunityEvents.opportunityId, opportunity.id))
+          .all();
+        if (
+          (currentOwner && currentOwner.sessionId !== sessionId) ||
+          historicalOwners.some((owner) => owner.sessionId !== sessionId)
+        ) {
+          throw new Error(`opportunity ownership conflict: ${opportunity.id}`);
+        }
+      }
+
+      for (const event of newEvents) {
+        const currentOwner = tx
+          .select({ sessionId: opportunities.sessionId })
+          .from(opportunities)
+          .where(eq(opportunities.id, event.opportunityId))
+          .get();
+        const historicalOwners = tx
+          .select({ sessionId: opportunityEvents.sessionId })
+          .from(opportunityEvents)
+          .where(eq(opportunityEvents.opportunityId, event.opportunityId))
+          .all();
+        const associatedWithTarget =
+          activeIds.has(event.opportunityId) ||
+          preTransitionIds.has(event.opportunityId) ||
+          priorEventIds.has(event.opportunityId);
+        if (
+          !associatedWithTarget ||
+          (currentOwner && currentOwner.sessionId !== sessionId) ||
+          historicalOwners.some((owner) => owner.sessionId !== sessionId)
+        ) {
+          throw new Error(`event opportunity ownership conflict: ${event.opportunityId}`);
+        }
+      }
+
       const duplicateIds = new Set(
         newEvents
           .filter(({ type }) => type === "duplicate_flagged")
@@ -369,14 +440,14 @@ export function createRepositories(database: AppDatabase) {
           .run();
       }
 
-      const activeIds = activeOpportunities.map(({ id }) => id);
+      const activeIdList = [...activeIds];
       tx.delete(opportunities)
         .where(
-          activeIds.length === 0
+          activeIdList.length === 0
             ? eq(opportunities.sessionId, sessionId)
             : and(
                 eq(opportunities.sessionId, sessionId),
-                notInArray(opportunities.id, activeIds),
+                notInArray(opportunities.id, activeIdList),
               ),
         )
         .run();

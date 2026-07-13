@@ -1,5 +1,6 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import BetterSqlite3 from "better-sqlite3";
 import { drizzle, type BetterSQLite3Database } from "drizzle-orm/better-sqlite3";
@@ -8,6 +9,8 @@ import { migrate } from "drizzle-orm/better-sqlite3/migrator";
 import * as schema from "./schema";
 
 export type AppDatabase = BetterSQLite3Database<typeof schema>;
+const moduleUrl = import.meta.url;
+const migrationsFolder = fileURLToPath(new URL("../../../drizzle", moduleUrl));
 
 export function createDatabase(filename = process.env.DATABASE_URL ?? "./data/crm-agent.sqlite") {
   if (filename !== ":memory:") {
@@ -20,6 +23,6 @@ export function createDatabase(filename = process.env.DATABASE_URL ?? "./data/cr
 
 export function createTestDatabase(): AppDatabase {
   const database = createDatabase(":memory:");
-  migrate(database, { migrationsFolder: path.resolve(process.cwd(), "drizzle") });
+  migrate(database, { migrationsFolder });
   return database;
 }

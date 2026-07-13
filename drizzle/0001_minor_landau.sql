@@ -1,0 +1,1 @@
+ALTER TABLE `sync_records` RENAME COLUMN "updated_at" TO "synced_at";

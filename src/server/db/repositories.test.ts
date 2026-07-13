@@ -1,3 +1,7 @@
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
 import { expect, it } from "vitest";
 
 import type { TransitionResult } from "@/lib/domain/state-manager";
@@ -166,29 +170,139 @@ it("deletes snapshots removed by a transition", () => {
 it("rolls back snapshot, deletion and suppression changes when an event ID is duplicated", () => {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
+  const original = opportunity("opp-original");
+  const removed = opportunity("opp-removed");
   repositories.saveTransition(
     "session-1",
-    transition([opportunity("opp-original")], [event("event-duplicate", "opp-original")]),
+    transition(
+      [original, removed],
+      [
+        event("event-existing", "opp-original"),
+        event("event-duplicate", "opp-original", "field_updated"),
+      ],
+    ),
   );
 
+  const changed = {
+    ...original,
+    fields: { ...original.fields, title: "不应落库的标题" },
+    updatedAt: "2026-07-13T02:00:00.000Z",
+  };
   expect(() =>
     repositories.saveTransition(
       "session-1",
       transition(
-        [opportunity("opp-replacement")],
-        [event("event-duplicate", "opp-replacement")],
+        [changed],
+        [
+          event("event-unique-before-failure", "opp-original", "duplicate_flagged"),
+          event("event-duplicate", "opp-original", "field_updated"),
+        ],
         ["segment-must-rollback"],
       ),
     ),
   ).toThrow();
 
   expect(repositories.opportunities.listBySession("session-1")).toEqual([
-    expect.objectContaining({ id: "opp-original", possibleDuplicate: false }),
+    expect.objectContaining({
+      id: "opp-original",
+      fields: expect.objectContaining({ title: "CRM 升级" }),
+      possibleDuplicate: false,
+    }),
+    expect.objectContaining({ id: "opp-removed" }),
   ]);
   expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
     "event-duplicate",
+    "event-existing",
   ]);
+  expect(repositories.events.listBySession("session-1")).toHaveLength(2);
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).not.toContain(
+    "event-unique-before-failure",
+  );
   expect(repositories.suppressedEvidence.listBySession("session-1")).toEqual([]);
+});
+
+it("rejects moving an opportunity ID between sessions atomically", () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-a", "2026-07-13T00:00:00.000Z"));
+  repositories.sessions.create(session("session-b", "2026-07-13T00:00:01.000Z"));
+  repositories.saveTransition(
+    "session-a",
+    transition([opportunity("opp-owned")], [event("event-owned", "opp-owned")]),
+  );
+
+  expect(() =>
+    repositories.saveTransition(
+      "session-b",
+      transition([opportunity("opp-owned")], [], ["segment-must-not-save"]),
+    ),
+  ).toThrow(/opportunity ownership/i);
+
+  expect(repositories.opportunities.listBySession("session-a").map(({ id }) => id)).toEqual([
+    "opp-owned",
+  ]);
+  expect(repositories.opportunities.listBySession("session-b")).toEqual([]);
+  expect(repositories.suppressedEvidence.listBySession("session-b")).toEqual([]);
+});
+
+it.each([
+  { name: "owned by another session", opportunityId: "opp-other" },
+  { name: "never associated with a session", opportunityId: "opp-never-seen" },
+])("rejects an event for an opportunity $name", ({ opportunityId }) => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-a", "2026-07-13T00:00:00.000Z"));
+  repositories.sessions.create(session("session-b", "2026-07-13T00:00:01.000Z"));
+  repositories.saveTransition(
+    "session-a",
+    transition([opportunity("opp-other")], [event("event-other", "opp-other")]),
+  );
+
+  expect(() =>
+    repositories.saveTransition(
+      "session-b",
+      transition([], [event(`event-invalid-${opportunityId}`, opportunityId)]),
+    ),
+  ).toThrow(/event opportunity ownership/i);
+  expect(repositories.events.listBySession("session-b")).toEqual([]);
+});
+
+it("allows an event for a target-session snapshot removed by the same transition", () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
+  repositories.saveTransition(
+    "session-1",
+    transition([opportunity("opp-source")], [event("event-create", "opp-source")]),
+  );
+
+  repositories.saveTransition(
+    "session-1",
+    transition([], [event("event-removed-source", "opp-source", "ai_create_undone")]),
+  );
+
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
+  expect(repositories.events.listByOpportunity("opp-source").map(({ id }) => id)).toEqual([
+    "event-create",
+    "event-removed-source",
+  ]);
+});
+
+it("allows later events for target-session prior history after its snapshot was removed", () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
+  repositories.saveTransition(
+    "session-1",
+    transition([opportunity("opp-history")], [event("event-create", "opp-history")]),
+  );
+  repositories.saveTransition("session-1", transition([], []));
+
+  repositories.saveTransition(
+    "session-1",
+    transition([], [event("event-history", "opp-history", "sync_status_changed")]),
+  );
+
+  expect(repositories.events.listByOpportunity("opp-history").map(({ id }) => id)).toEqual([
+    "event-create",
+    "event-history",
+  ]);
 });
 
 it("enforces globally unique segment IDs", () => {
@@ -252,7 +366,7 @@ it("exposes session analysis/audio/speaker fields and sync record persistence", 
     status: "pending",
     externalId: null,
     error: null,
-    updatedAt: "2026-07-13T03:00:00.000Z",
+    syncedAt: "2026-07-13T03:00:00.000Z",
   });
 
   expect(repositories.sessions.get("session-1")).toMatchObject({
@@ -269,6 +383,44 @@ it("exposes session analysis/audio/speaker fields and sync record persistence", 
     suppressedEvidenceIds: [],
   });
   expect(repositories.sync.get("sync-1")).toMatchObject({ status: "pending" });
+});
+
+it("lists sync records by status in syncedAt and ID order", () => {
+  const repositories = createRepositories(createTestDatabase());
+  for (const record of [
+    { id: "sync-b", status: "synced", syncedAt: "2026-07-13T03:00:00.000Z" },
+    { id: "sync-a", status: "synced", syncedAt: "2026-07-13T03:00:00.000Z" },
+    { id: "sync-c", status: "synced", syncedAt: "2026-07-13T02:00:00.000Z" },
+    { id: "sync-pending", status: "pending", syncedAt: "2026-07-13T01:00:00.000Z" },
+  ]) {
+    repositories.sync.upsert({
+      ...record,
+      opportunityId: "opp-1",
+      target: "salesforce",
+      externalId: null,
+      error: null,
+    });
+  }
+
+  expect(repositories.sync.listByStatus("synced").map(({ id }) => id)).toEqual([
+    "sync-c",
+    "sync-a",
+    "sync-b",
+  ]);
+});
+
+it("discovers generated migrations independently of the current working directory", () => {
+  const originalCwd = process.cwd();
+  const temporaryCwd = mkdtempSync(path.join(tmpdir(), "crm-agent-db-cwd-"));
+  try {
+    process.chdir(temporaryCwd);
+    const repositories = createRepositories(createTestDatabase());
+    repositories.sessions.create(session("session-cwd", "2026-07-13T00:00:00.000Z"));
+    expect(repositories.sessions.get("session-cwd")?.id).toBe("session-cwd");
+  } finally {
+    process.chdir(originalCwd);
+    rmSync(temporaryCwd, { recursive: true, force: true });
+  }
 });
 
 it("validates stored JSON through shared schemas when reading", () => {
