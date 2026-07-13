@@ -258,6 +258,18 @@ describe.sequential("recording import route", () => {
     expect(runtime.repositories.sessions.list()).toEqual([]);
   });
 
+  it("keeps browser evidence MIME types out of the file-import contract", async () => {
+    const runtime = await testRuntime({ stt: new FixtureStt([]) });
+    const request = await importRequest(audioFile("browser.webm", "audio/webm"));
+    const response = await withRuntime(runtime, () => importRecording(request));
+
+    expect(response.status).toBe(400);
+    expect(await lines(response)).toEqual([
+      { type: "error", error: expect.objectContaining({ retryable: false }) },
+    ]);
+    expect(runtime.repositories.sessions.list()).toEqual([]);
+  });
+
   it("rejects a parsed WAV duration over ten minutes before durable state", async () => {
     const runtime = await testRuntime({ stt: new FixtureStt([]) });
     const request = await importRequest(wavWithDeclaredDuration(601));
@@ -357,6 +369,58 @@ describe.sequential("recording import route", () => {
 });
 
 describe.sequential("session audio route", () => {
+  it("accepts webm only for realtime evidence tracks", async () => {
+    const runtime = await testRuntime({ stt: new FixtureStt([]) });
+    for (const [id, sourceType] of [
+      ["realtime-evidence", "realtime"],
+      ["upload-evidence", "upload"],
+    ] as const) {
+      runtime.repositories.sessions.create({
+        id,
+        sourceType,
+        title: sourceType,
+        domain: "general",
+        domainMode: "auto",
+        status: "active",
+        speakerMap: {},
+        rollingSummary: "",
+        reconciliationRequired: false,
+        audioPath: null,
+        createdAt: now,
+        endedAt: null,
+      });
+    }
+
+    const realtime = await withRuntime(runtime, () =>
+      putAudio(
+        new Request("http://test/api/sessions/realtime-evidence/audio", {
+          method: "PUT",
+          headers: { "content-type": "audio/webm;codecs=opus" },
+          body: new Uint8Array([1, 2, 3]),
+        }),
+        params("realtime-evidence"),
+      ),
+    );
+    expect(realtime.status).toBe(200);
+    expect(await realtime.json()).toMatchObject({
+      audioPath: "data/audio/realtime-evidence.webm",
+      mimeType: "audio/webm",
+    });
+
+    const upload = await withRuntime(runtime, () =>
+      putAudio(
+        new Request("http://test/api/sessions/upload-evidence/audio", {
+          method: "PUT",
+          headers: { "content-type": "audio/webm" },
+          body: new Uint8Array([1, 2, 3]),
+        }),
+        params("upload-evidence"),
+      ),
+    );
+    expect(upload.status).toBe(400);
+    expect(runtime.repositories.sessions.get("upload-evidence")?.audioPath).toBeNull();
+  });
+
   it("accepts validated PUT bytes and serves exact 200/206/416 responses", async () => {
     const runtime = await testRuntime({ stt: new FixtureStt([]) });
     runtime.repositories.sessions.create({

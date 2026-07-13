@@ -15,7 +15,9 @@ export async function POST(request: Request): Promise<Response> {
       domain: input.domain ?? "general",
       domainMode: input.domainMode ?? "auto",
       status: "active",
-      speakerMap: {},
+      speakerMap: input.sourceType === "realtime"
+        ? { manual_sales: "sales", manual_customer: "customer" }
+        : {},
       rollingSummary: "",
       reconciliationRequired: false,
       audioPath: null,

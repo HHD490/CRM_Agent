@@ -150,6 +150,23 @@ describe.sequential("session and opportunity API routes", () => {
     });
   });
 
+  it("initializes server-owned manual speaker labels for realtime sessions", async () => {
+    const runtime = testRuntime({ analyze: vi.fn() }, ["session-live"]);
+    await inRuntime(runtime, async () => {
+      const created = await createSession(
+        request("/api/sessions", "POST", { sourceType: "realtime", title: "现场沟通" }),
+      );
+      expect(created.status).toBe(201);
+      expect(await created.json()).toMatchObject({
+        sessionId: "session-live",
+        speakerMap: {
+          manual_sales: "sales",
+          manual_customer: "customer",
+        },
+      });
+    });
+  });
+
   it("rejects malformed JSON and unknown session fields with the common 400 shape", async () => {
     const runtime = testRuntime({ analyze: vi.fn() });
     await inRuntime(runtime, async () => {

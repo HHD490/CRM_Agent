@@ -5,6 +5,7 @@ import {
   MAX_AUDIO_BYTES,
   parsedWavDurationSeconds,
   validateAudioBytes,
+  validateEvidenceAudioBytes,
 } from "@/server/storage/audio-store";
 import {
   ApiRouteError,
@@ -23,7 +24,8 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
   return handleApi(async () => {
     const app = getRuntime();
     const { sessionId } = await context.params;
-    if (!app.repositories.sessions.get(sessionId)) {
+    const session = app.repositories.sessions.get(sessionId);
+    if (!session) {
       throw new ApiRouteError(404, "not_found", `Session not found: ${sessionId}`);
     }
     const declaredLength = Number(request.headers.get("content-length"));
@@ -31,12 +33,15 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
       throw new ApiRouteError(400, "validation_error", "Audio file exceeds the 25 MB limit");
     }
     const bytes = new Uint8Array(await request.arrayBuffer());
-    let validated: ReturnType<typeof validateAudioBytes>;
+    let validated: ReturnType<typeof validateEvidenceAudioBytes>;
     try {
-      const initial = validateAudioBytes(request.headers.get("content-type"), bytes);
+      const validator = session.sourceType === "realtime"
+        ? validateEvidenceAudioBytes
+        : validateAudioBytes;
+      const initial = validator(request.headers.get("content-type"), bytes);
       const duration =
         initial.extension === "wav" ? parsedWavDurationSeconds(bytes) : null;
-      validated = validateAudioBytes(
+      validated = validator(
         request.headers.get("content-type"),
         bytes,
         duration,

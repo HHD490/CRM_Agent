@@ -1,0 +1,528 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import {
+  useRealtimeTranscription,
+  type RealtimeDataChannel,
+  type RealtimeEnvironment,
+  type RealtimeMediaRecorder,
+  type RealtimeMediaStream,
+  type RealtimePeerConnection,
+} from "./useRealtimeTranscription";
+
+type Listener = (event: unknown) => void;
+
+class EventSource {
+  private readonly listeners = new Map<string, Set<Listener>>();
+
+  addEventListener(type: string, listener: Listener): void {
+    const listeners = this.listeners.get(type) ?? new Set<Listener>();
+    listeners.add(listener);
+    this.listeners.set(type, listeners);
+  }
+
+  removeEventListener(type: string, listener: Listener): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  emit(type: string, event: unknown = {}): void {
+    for (const listener of this.listeners.get(type) ?? []) listener(event);
+  }
+
+  listenerCount(type: string): number {
+    return this.listeners.get(type)?.size ?? 0;
+  }
+}
+
+class FakeChannel extends EventSource implements RealtimeDataChannel {
+  closed = false;
+
+  close(): void {
+    this.closed = true;
+  }
+
+  message(event: unknown): void {
+    this.emit("message", { data: JSON.stringify(event) });
+  }
+
+  remoteClose(): void {
+    this.emit("close");
+  }
+}
+
+class FakePeer extends EventSource implements RealtimePeerConnection {
+  readonly channel = new FakeChannel();
+  connectionState = "new";
+  closed = false;
+  localDescription: RTCSessionDescriptionInit | null = null;
+  remoteDescription: RTCSessionDescriptionInit | null = null;
+
+  addTrack(): void {}
+
+  createDataChannel(): RealtimeDataChannel {
+    return this.channel;
+  }
+
+  async createOffer(): Promise<RTCSessionDescriptionInit> {
+    return { type: "offer", sdp: "v=0\r\no=fake-offer" };
+  }
+
+  async setLocalDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    this.localDescription = description;
+  }
+
+  async setRemoteDescription(description: RTCSessionDescriptionInit): Promise<void> {
+    this.remoteDescription = description;
+  }
+
+  close(): void {
+    this.closed = true;
+    this.connectionState = "closed";
+  }
+
+  disconnect(state = "failed"): void {
+    this.connectionState = state;
+    this.emit("connectionstatechange");
+  }
+}
+
+class FakeRecorder extends EventSource implements RealtimeMediaRecorder {
+  state = "inactive";
+
+  constructor(readonly mimeType: string) {
+    super();
+  }
+
+  start(): void {
+    this.state = "recording";
+  }
+
+  stop(): void {
+    if (this.state === "inactive") return;
+    this.state = "inactive";
+    this.emit("dataavailable", {
+      data: new Blob([new Uint8Array([1, 2, 3])], { type: this.mimeType }),
+    });
+    this.emit("stop");
+  }
+}
+
+function response(body: unknown, status = 200, headers?: HeadersInit): Response {
+  return typeof body === "string"
+    ? new Response(body, { status, headers })
+    : Response.json(body, { status, headers });
+}
+
+function createHarness(options: {
+  supportedMimes?: string[];
+  fetch?: RealtimeEnvironment["fetch"];
+  now?: () => number;
+  missing?: "microphone" | "webrtc" | "recorder";
+} = {}) {
+  const peers: FakePeer[] = [];
+  const recorders: Array<{ recorder: FakeRecorder; requestedMime?: string }> = [];
+  const stoppedTracks: Array<ReturnType<typeof vi.fn>> = [];
+  const fetch = options.fetch ?? vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url.endsWith("/realtime/call")) {
+      return response("v=0\r\no=fake-answer", 200, { "content-type": "application/sdp" });
+    }
+    return response({ sessionId: "session-1", transcript: [], opportunities: [] });
+  });
+  const supported = new Set(options.supportedMimes ?? ["audio/webm;codecs=opus"]);
+  const environment: RealtimeEnvironment = {
+    fetch,
+    now: options.now ?? (() => Date.now()),
+    getUserMedia:
+      options.missing === "microphone"
+        ? undefined
+        : async () => {
+            const stop = vi.fn();
+            stoppedTracks.push(stop);
+            return {
+              getTracks: () => [{ stop }],
+            } satisfies RealtimeMediaStream;
+          },
+    createPeerConnection:
+      options.missing === "webrtc"
+        ? undefined
+        : () => {
+            const peer = new FakePeer();
+            peers.push(peer);
+            return peer;
+          },
+    createMediaRecorder:
+      options.missing === "recorder"
+        ? undefined
+        : (_stream, mimeType) => {
+            const recorder = new FakeRecorder(mimeType ?? "audio/webm");
+            recorders.push({ recorder, requestedMime: mimeType });
+            return recorder;
+          },
+    isMediaRecorderTypeSupported: (mimeType) => supported.has(mimeType),
+  };
+  return { environment, fetch, peers, recorders, stoppedTracks };
+}
+
+function emitDelta(peer: FakePeer, itemId: string, delta: string): void {
+  peer.channel.message({
+    type: "conversation.item.input_audio_transcription.delta",
+    item_id: itemId,
+    delta,
+  });
+}
+
+function emitCompleted(peer: FakePeer, itemId: string, transcript: string): void {
+  peer.channel.message({
+    type: "conversation.item.input_audio_transcription.completed",
+    item_id: itemId,
+    transcript,
+  });
+}
+
+function segmentCalls(fetch: ReturnType<typeof vi.fn>) {
+  return fetch.mock.calls.filter(([input]) => String(input).endsWith("/segments"));
+}
+
+async function flushMicrotasks(): Promise<void> {
+  await act(async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+describe("useRealtimeTranscription", () => {
+  it("shows current partial events but posts only completed items after 1.5 seconds", async () => {
+    vi.useFakeTimers();
+    let now = 10_000;
+    const harness = createHarness({ now: () => now });
+    const projections: unknown[] = [];
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        environment: harness.environment,
+        onProjection: (projection) => projections.push(projection),
+      }),
+    );
+
+    await act(() => result.current.start());
+    now = 10_250;
+    act(() => emitDelta(harness.peers[0]!, "item-1", "我们需要"));
+    expect(result.current.partialText).toBe("我们需要");
+    expect(segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)).toHaveLength(0);
+
+    // Old, non-current event names are deliberately ignored.
+    act(() => harness.peers[0]!.channel.message({ type: "transcript.text.delta", delta: "旧协议" }));
+    expect(result.current.partialText).toBe("我们需要");
+
+    now = 11_000;
+    act(() => emitCompleted(harness.peers[0]!, "item-1", "我们需要 CRM"));
+    await act(() => vi.advanceTimersByTimeAsync(1_499));
+    expect(segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)).toHaveLength(0);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+
+    await flushMicrotasks();
+    expect(segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)).toHaveLength(1);
+    const [, init] = segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)[0]!;
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      id: "realtime:session-1:item-1",
+      sessionId: "session-1",
+      speaker: "manual_customer",
+      role: "unknown",
+      startMs: 250,
+      endMs: 1_000,
+      text: "我们需要 CRM",
+      isFinal: true,
+      confidence: null,
+    });
+    expect(projections).toEqual([
+      expect.objectContaining({
+        sequence: 1,
+        itemId: "item-1",
+        timing: "estimated",
+        finalizedAt: new Date(11_000).toISOString(),
+        projectionReceivedAt: expect.any(String),
+      }),
+    ]);
+    expect(result.current.timingNote).toMatch(/估算/);
+  });
+
+  it("deduplicates completed item ids and posts observed completions sequentially", async () => {
+    vi.useFakeTimers();
+    let releaseFirst!: (value: Response) => void;
+    const firstSegment = new Promise<Response>((resolve) => { releaseFirst = resolve; });
+    const fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/segments") && segmentCalls(fetch).length === 1) return firstSegment;
+      return response({ sessionId: "session-1", marker: segmentCalls(fetch).length });
+    });
+    const harness = createHarness({ fetch });
+    const applied: number[] = [];
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        environment: harness.environment,
+        onProjection: ({ sequence }) => applied.push(sequence),
+      }),
+    );
+    await act(() => result.current.start());
+
+    act(() => {
+      emitCompleted(harness.peers[0]!, "item-new", "先完成");
+      emitCompleted(harness.peers[0]!, "item-old", "后完成");
+      emitCompleted(harness.peers[0]!, "item-new", "重复完成");
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(1);
+
+    await act(async () => releaseFirst(response({ sessionId: "session-1", marker: "first" })));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(2);
+    await flushMicrotasks();
+    expect(applied).toEqual([1, 2]);
+    const postedIds = segmentCalls(fetch).map(([, init]) => JSON.parse(String(init?.body)).id);
+    expect(postedIds).toEqual([
+      "realtime:session-1:item-new",
+      "realtime:session-1:item-old",
+    ]);
+  });
+
+  it("does not apply an older in-flight segment projection after a newer reconciliation", async () => {
+    vi.useFakeTimers();
+    let releaseSegment!: (value: Response) => void;
+    const pendingSegment = new Promise<Response>((resolve) => { releaseSegment = resolve; });
+    const fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/segments")) return pendingSegment;
+      if (url.endsWith("/reconcile")) return response({ marker: "newer-reconciliation" });
+      return response({ marker: "mapping-patch" });
+    });
+    const harness = createHarness({ fetch });
+    const applied: Array<{ sequence: number; projection: unknown }> = [];
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        environment: harness.environment,
+        onProjection: ({ sequence, projection }) => applied.push({ sequence, projection }),
+      }),
+    );
+    await act(() => result.current.start());
+    act(() => emitCompleted(harness.peers[0]!, "item-1", "先完成但响应较慢"));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(1);
+
+    await act(() => result.current.updateSpeakerMap({
+      manual_sales: "sales",
+      manual_customer: "customer",
+    }));
+    expect(applied).toEqual([
+      { sequence: 2, projection: { marker: "newer-reconciliation" } },
+    ]);
+
+    releaseSegment(response({ marker: "stale-segment" }));
+    await flushMicrotasks();
+    expect(applied).toEqual([
+      { sequence: 2, projection: { marker: "newer-reconciliation" } },
+    ]);
+  });
+
+  it("locks the active speaker on the first delta for each turn", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    await act(() => result.current.start());
+
+    act(() => {
+      emitDelta(harness.peers[0]!, "item-1", "客户开始");
+      result.current.setActiveSpeaker("sales");
+      emitCompleted(harness.peers[0]!, "item-1", "客户完成");
+      emitCompleted(harness.peers[0]!, "item-2", "销售完成");
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)).toHaveLength(2);
+    const speakers = segmentCalls(harness.fetch as ReturnType<typeof vi.fn>).map(([, init]) =>
+      JSON.parse(String(init?.body)).speaker,
+    );
+    expect(speakers).toEqual(["manual_customer", "manual_sales"]);
+  });
+
+  it("cleans listeners and microphone tracks on disconnect, then reconnects", async () => {
+    const harness = createHarness();
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    await act(() => result.current.start());
+    expect(harness.peers[0]!.channel.listenerCount("message")).toBe(1);
+
+    await act(async () => harness.peers[0]!.disconnect());
+    expect(result.current.status).toBe("disconnected");
+    expect(harness.peers[0]!.channel.listenerCount("message")).toBe(0);
+    expect(harness.peers[0]!.closed).toBe(true);
+    expect(harness.stoppedTracks[0]).toHaveBeenCalledTimes(1);
+
+    await act(() => result.current.start());
+    expect(result.current.status).toBe("connected");
+    expect(harness.peers).toHaveLength(2);
+    expect(harness.peers[1]!.channel.listenerCount("message")).toBe(1);
+  });
+
+  it("marks a data-channel close disconnected without dropping queued final text", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    await act(() => result.current.start());
+    act(() => {
+      emitCompleted(harness.peers[0]!, "item-before-close", "断线前已完成");
+      harness.peers[0]!.channel.remoteClose();
+    });
+    await flushMicrotasks();
+    expect(result.current.status).toBe("disconnected");
+    expect(harness.peers[0]!.channel.listenerCount("message")).toBe(0);
+
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)).toHaveLength(1);
+    expect(JSON.parse(String(
+      segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)[0]?.[1]?.body,
+    ))).toMatchObject({ text: "断线前已完成" });
+  });
+
+  it("waits for queued and in-flight segments before uploading audio and reconciling on stop", async () => {
+    vi.useFakeTimers();
+    let releaseSegment!: (value: Response) => void;
+    const pendingSegment = new Promise<Response>((resolve) => { releaseSegment = resolve; });
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/segments") && segmentCalls(fetch).length === 1) return pendingSegment;
+      return response({ sessionId: "session-1" });
+    });
+    const harness = createHarness({ fetch });
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    await act(() => result.current.start());
+    act(() => {
+      emitCompleted(harness.peers[0]!, "item-1", "第一句");
+      emitCompleted(harness.peers[0]!, "item-2", "第二句");
+    });
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(1);
+
+    let stopped = false;
+    const stopping = act(async () => {
+      await result.current.stop();
+      stopped = true;
+    });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/audio"))).toBe(false);
+
+    releaseSegment(response({ sessionId: "session-1" }));
+    await stopping;
+    expect(segmentCalls(fetch)).toHaveLength(2);
+    const urls = fetch.mock.calls.map(([input]) => String(input));
+    expect(urls.slice(-2)).toEqual([
+      "/api/sessions/session-1/audio",
+      "/api/sessions/session-1/reconcile",
+    ]);
+    expect(result.current.status).toBe("stopped");
+  });
+
+  it("selects a supported MediaRecorder MIME and falls back to browser default", async () => {
+    const mp4 = createHarness({ supportedMimes: ["audio/mp4"] });
+    const first = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: mp4.environment }),
+    );
+    await act(() => first.result.current.start());
+    expect(mp4.recorders[0]?.requestedMime).toBe("audio/mp4");
+    await act(() => first.result.current.stop());
+    first.unmount();
+
+    const none = createHarness({ supportedMimes: [] });
+    const second = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-2", environment: none.environment }),
+    );
+    await act(() => second.result.current.start());
+    expect(none.recorders[0]?.requestedMime).toBeUndefined();
+    await act(() => second.result.current.stop());
+  });
+
+  it("keeps final projections when audio upload fails and still reconciles", async () => {
+    vi.useFakeTimers();
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/audio")) return response({ error: { message: "disk full" } }, 500);
+      return response({ sessionId: "session-1", opportunities: [{ id: "opp-1" }] });
+    });
+    const harness = createHarness({ fetch });
+    const projections: unknown[] = [];
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        environment: harness.environment,
+        onProjection: (value) => projections.push(value),
+      }),
+    );
+    await act(() => result.current.start());
+    act(() => emitCompleted(harness.peers[0]!, "item-1", "完成文本"));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(1);
+    await act(() => result.current.stop());
+
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/reconcile"))).toBe(true);
+    expect(result.current.error).toMatch(/音频.*不可用/);
+    expect(projections).toHaveLength(2);
+    expect(result.current.status).toBe("stopped");
+  });
+
+  it("reports reconciliation failure without deleting transcript state", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/reconcile")) return response({ error: { message: "model timeout" } }, 500);
+      return response({ sessionId: "session-1" });
+    });
+    const harness = createHarness({ fetch });
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    await act(() => result.current.start());
+    await act(() => result.current.stop());
+    expect(result.current.error).toMatch(/收口失败/);
+    expect(result.current.status).toBe("stopped");
+  });
+
+  it.each([
+    ["microphone", "麦克风"],
+    ["webrtc", "WebRTC"],
+    ["recorder", "录音"],
+  ] as const)("fails clearly when %s support is missing", async (missing, message) => {
+    const harness = createHarness({ missing });
+    const { result } = renderHook(() =>
+      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+    );
+    await act(() => result.current.start());
+    expect(result.current.status).toBe("disconnected");
+    expect(result.current.error).toContain(message);
+    expect(harness.fetch).not.toHaveBeenCalled();
+  });
+});

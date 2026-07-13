@@ -19,18 +19,23 @@ export type SupportedAudioMime =
   | "audio/mp4"
   | "audio/x-m4a";
 
-type AudioExtension = "mp3" | "wav" | "m4a";
+export type EvidenceAudioMime =
+  | SupportedAudioMime
+  | "audio/webm"
+  | "audio/ogg";
 
-export interface ValidatedAudio {
+type AudioExtension = "mp3" | "wav" | "m4a" | "webm" | "ogg";
+
+export interface ValidatedAudio<Mime extends EvidenceAudioMime = SupportedAudioMime> {
   extension: AudioExtension;
-  mimeType: SupportedAudioMime;
+  mimeType: Mime;
   size: number;
 }
 
 export interface AudioStore {
   save(
     sessionId: string,
-    mimeType: SupportedAudioMime,
+    mimeType: EvidenceAudioMime,
     bytes: Uint8Array,
   ): Promise<{ path: string; mimeType: string }>;
   open(
@@ -72,10 +77,18 @@ const mimeExtensions: Record<SupportedAudioMime, AudioExtension> = {
   "audio/x-m4a": "m4a",
 };
 
-const extensionMimes: Record<AudioExtension, SupportedAudioMime> = {
+const evidenceMimeExtensions: Record<EvidenceAudioMime, AudioExtension> = {
+  ...mimeExtensions,
+  "audio/webm": "webm",
+  "audio/ogg": "ogg",
+};
+
+const extensionMimes: Record<AudioExtension, EvidenceAudioMime> = {
   mp3: "audio/mpeg",
   wav: "audio/wav",
   m4a: "audio/mp4",
+  webm: "audio/webm",
+  ogg: "audio/ogg",
 };
 
 const sessionIdPattern = /^[A-Za-z0-9_-]+$/;
@@ -86,6 +99,14 @@ export function parseSupportedAudioMime(value: string | null): SupportedAudioMim
     throw new AudioValidationError("Unsupported audio MIME type");
   }
   return normalized as SupportedAudioMime;
+}
+
+export function parseEvidenceAudioMime(value: string | null): EvidenceAudioMime {
+  const normalized = value?.split(";", 1)[0]?.trim().toLowerCase();
+  if (!normalized || !(normalized in evidenceMimeExtensions)) {
+    throw new AudioValidationError("Unsupported realtime evidence audio MIME type");
+  }
+  return normalized as EvidenceAudioMime;
 }
 
 function validateSize(size: number): void {
@@ -131,6 +152,21 @@ export function validateAudioBytes(
   validateDuration(durationSeconds);
   return {
     extension: mimeExtensions[mimeType],
+    mimeType,
+    size: bytes.byteLength,
+  };
+}
+
+export function validateEvidenceAudioBytes(
+  mimeValue: string | null,
+  bytes: Uint8Array,
+  durationSeconds?: number | null,
+): ValidatedAudio<EvidenceAudioMime> {
+  const mimeType = parseEvidenceAudioMime(mimeValue);
+  validateSize(bytes.byteLength);
+  validateDuration(durationSeconds);
+  return {
+    extension: evidenceMimeExtensions[mimeType],
     mimeType,
     size: bytes.byteLength,
   };
@@ -219,11 +255,11 @@ export class LocalAudioStore implements AudioStore {
 
   async save(
     sessionId: string,
-    mimeType: SupportedAudioMime,
+    mimeType: EvidenceAudioMime,
     bytes: Uint8Array,
   ): Promise<{ path: string; mimeType: string }> {
     validateSessionId(sessionId);
-    const validated = validateAudioBytes(mimeType, bytes);
+    const validated = validateEvidenceAudioBytes(mimeType, bytes);
     const previous = this.sessionSaveLocks.get(sessionId) ?? Promise.resolve();
     let release: () => void = () => undefined;
     const current = new Promise<void>((resolve) => {
