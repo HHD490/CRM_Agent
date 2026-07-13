@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { applySuggestion } from "@/lib/domain/state-manager";
 import type { Opportunity, TranscriptSegment } from "@/lib/domain/types";
 import { createRepositories } from "@/server/db/repositories";
 import { createRuntime, withRuntime } from "@/server/services/runtime";
@@ -178,6 +179,40 @@ describe("opportunity export", () => {
     expect(created.evidence.byField.needSummary).toBeUndefined();
     expect(retained.evidence.byField.budget).toBeUndefined();
     expect(retained.evidence.byField.needSummary).toBeUndefined();
+  });
+
+  it("replaces stale stage evidence with current marked-lost evidence", async () => {
+    const runtime = seededRuntime({}, "客户原先处于需求确认阶段");
+    runtime.repositories.segments.insert({
+      id: "segment-lost", sessionId: "session-export", speaker: "speaker_1", role: "unknown",
+      startMs: 3000, endMs: 4000, text: "客户明确表示项目不再推进", isFinal: true, confidence: "high",
+    });
+    runtime.repositories.saveTransition("session-export", {
+      opportunities: runtime.repositories.opportunities.listBySession("session-export"),
+      events: [{
+        id: "field-stage-old", opportunityId: "opp-export", type: "field_updated", field: "stage",
+        evidenceSegmentIds: ["segment-budget"], actor: "ai", confidence: "high",
+        timestamp: "2026-07-13T09:00:00.000Z",
+      }],
+      rejected: [], suppressedEvidenceSegmentIds: [],
+    });
+    const lost = applySuggestion({
+      opportunities: runtime.repositories.opportunities.listBySession("session-export"),
+      suggestion: {
+        operation: "MARK_LOST", targetOpportunityId: "opp-export", fields: { stage: "lost" },
+        evidence: { stage: ["segment-lost"] }, confidence: "high", reason: "客户取消项目",
+      },
+      actor: "ai", now, idFactory: () => "event-marked-lost",
+    });
+    runtime.repositories.saveTransition("session-export", lost);
+
+    const response = await withRuntime(runtime, () =>
+      GET(new Request("http://test/api/exports/opportunities?format=json")));
+    const [item] = await response.json();
+    expect(item.stage).toBe("lost");
+    expect(item.evidence.byField.stage.map((segment: { id: string }) => segment.id)).toEqual([
+      "segment-lost",
+    ]);
   });
 
   it("returns an empty export and rejects unknown formats with the common error shape", async () => {

@@ -147,6 +147,32 @@ describe.sequential("simulated CRM sync route", () => {
     });
   });
 
+  it("does not append a repair when an exact audit sorts before a stale same-timestamp audit", async () => {
+    const runtime = seededRuntime(["a-exact-current", "must-not-repair"]);
+    const first = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(first.status).toBe(200);
+    const exact = runtime.repositories.events.listByOpportunity("opp-sync")
+      .find(({ id }) => id === "a-exact-current")!;
+    runtime.repositories.saveTransition("session-sync", {
+      opportunities: runtime.repositories.opportunities.listBySession("session-sync"),
+      events: [{
+        ...exact,
+        id: "z-stale-same-timestamp",
+        newValue: {
+          ...(exact.newValue as Record<string, unknown>),
+          syncedAt: "2026-07-13T09:00:00.000Z",
+        },
+      }],
+      rejected: [], suppressedEvidenceSegmentIds: [],
+    });
+
+    const repeated = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(repeated.status).toBe(200);
+    expect(runtime.repositories.events.listByOpportunity("opp-sync")
+      .filter(({ type }) => type === "sync_status_changed")
+      .map(({ id }) => id)).toEqual(["a-exact-current", "z-stale-same-timestamp"]);
+  });
+
   it("rejects missing or stale opportunity IDs with the common API shape", async () => {
     const runtime = seededRuntime();
     for (const [body, status, code] of [

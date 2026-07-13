@@ -75,16 +75,14 @@ export async function POST(request: Request): Promise<Response> {
     if (!sessionId) throw new ApiRouteError(404, "not_found", `Opportunity not found: ${input.opportunityId}`);
     const recordId = `mock-crm:${input.opportunityId}`;
     const existing = app.repositories.sync.get(recordId);
-    const latestRelevantAudit = existing
+    const currentVersionAudited = existing
       ? app.repositories.events.listByOpportunity(input.opportunityId)
-          .filter((event) => isRelevantAudit(event, existing))
-          .at(-1)
-      : undefined;
+          .some((event) => auditMatchesRecord(event, existing))
+      : false;
     if (
       !input.simulateFailure
       && existing?.status === "synced"
-      && latestRelevantAudit
-      && auditMatchesRecord(latestRelevantAudit, existing)
+      && currentVersionAudited
     ) {
       return Response.json(responseRecord(existing));
     }

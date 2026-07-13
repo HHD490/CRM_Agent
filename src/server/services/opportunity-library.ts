@@ -84,6 +84,12 @@ function fieldEvidenceAssignments(
   );
 }
 
+function changedProjectedField(event: OpportunityEvent): OpportunityFieldKey | null {
+  if (event.type === "field_updated" || event.type === "manual_edit") return event.field;
+  if (event.type === "marked_lost") return "stage";
+  return null;
+}
+
 function historicalOpportunityIds(
   opportunityId: string,
   events: OpportunityEvent[],
@@ -159,11 +165,9 @@ export function buildOpportunityLibraryItems(runtime: AppRuntime): OpportunityLi
       const inherited = all.filter(({ id }) => !directIds.has(id));
       const evidenceIdsByField = new Map<OpportunityFieldKey, string[]>();
       for (const event of history) {
-        if (
-          event.opportunityId === opportunity.id
-          && (event.type === "field_updated" || event.type === "manual_edit")
-        ) {
-          evidenceIdsByField.set(event.field, event.evidenceSegmentIds);
+        const changedField = changedProjectedField(event);
+        if (event.opportunityId === opportunity.id && changedField) {
+          evidenceIdsByField.set(changedField, event.evidenceSegmentIds);
         }
         for (const [field, segmentIds] of Object.entries(
           fieldEvidenceAssignments(event)[opportunity.id] ?? {},
