@@ -1,6 +1,7 @@
 import { access, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { pathToFileURL } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
@@ -18,6 +19,42 @@ import {
   assertLoopbackUrl,
   isLoopbackHostname,
 } from "../../e2e/network-guard.mjs";
+
+const guardPreload = path.resolve("e2e/network-guard.mjs");
+const guardModuleUrl = pathToFileURL(guardPreload).href;
+
+function runGuardChild(script: string, guarded = true) {
+  return spawnSync(process.execPath, [
+    "--import",
+    guardPreload,
+    "--input-type=module",
+    "--eval",
+    script,
+  ], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      E2E_LOOPBACK_ONLY: guarded ? "1" : undefined,
+      GUARD_MODULE_URL: guardModuleUrl,
+    },
+    timeout: 5_000,
+  });
+}
+
+const dnsSentinel = `
+  lookup() {
+    process.stdout.write("DNS_REACHED");
+    process.exit(7);
+  }
+`;
+
+function expectGuardRejection(script: string) {
+  const child = runGuardChild(script);
+  expect(child.error).toBeUndefined();
+  expect(child.status).toBe(0);
+  expect(child.stdout).toMatch(/E2E loopback guard blocked outbound target/);
+  expect(child.stdout).not.toContain("DNS_REACHED");
+}
 
 describe("Task 12 E2E safety harness", () => {
   it("allows only the exact browser HTTP and WebSocket origins", () => {
@@ -43,19 +80,135 @@ describe("Task 12 E2E safety harness", () => {
       /E2E loopback guard blocked outbound target/,
     );
 
-    const preload = path.resolve("e2e/network-guard.mjs");
-    const guarded = spawnSync(process.execPath, [
-      "--import",
-      preload,
-      "--input-type=module",
-      "--eval",
+    const guarded = runGuardChild(
       "try { await fetch('https://api.openai.com/v1/models'); } catch (error) { process.stdout.write(error.message); }",
-    ], {
-      encoding: "utf8",
-      env: { ...process.env, E2E_LOOPBACK_ONLY: "1" },
-    });
+    );
     expect(guarded.status).toBe(0);
     expect(guarded.stdout).toMatch(/E2E loopback guard blocked outbound target/);
+  });
+
+  it.each([
+    [
+      "named node:http request",
+      `
+        import { request } from "node:http";
+        try {
+          request({ hostname: "api.openai.invalid", port: 80, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+    [
+      "named node:net connect",
+      `
+        import { connect } from "node:net";
+        try {
+          connect({ host: "api.openai.invalid", port: 443, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+    [
+      "named node:tls connect",
+      `
+        import { connect } from "node:tls";
+        try {
+          connect({ host: "api.openai.invalid", port: 443, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+    [
+      "raw net.Socket.connect",
+      `
+        import { Socket } from "node:net";
+        try {
+          new Socket().connect({ host: "api.openai.invalid", port: 443, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+    [
+      "raw tls.TLSSocket.connect",
+      `
+        import { Socket } from "node:net";
+        import { TLSSocket } from "node:tls";
+        try {
+          new TLSSocket(new Socket()).connect({ host: "api.openai.invalid", port: 443, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+    [
+      "http.Agent.createConnection",
+      `
+        import { Agent } from "node:http";
+        try {
+          new Agent().createConnection({ host: "api.openai.invalid", port: 80, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+    [
+      "https.Agent.createConnection",
+      `
+        import { Agent } from "node:https";
+        try {
+          new Agent().createConnection({ host: "api.openai.invalid", port: 443, ${dnsSentinel} });
+        } catch (error) {
+          process.stdout.write(error.message);
+        }
+      `,
+    ],
+  ])("blocks %s before DNS or network", (_name, script) => {
+    expectGuardRejection(script);
+  });
+
+  it("allows loopback connections in an independent guarded process", () => {
+    const child = runGuardChild(`
+      import { connect } from "node:net";
+      const socket = connect({ host: "127.0.0.1", port: 0 });
+      const allowed = () => {
+        process.stdout.write("LOOPBACK_ALLOWED");
+        socket.destroy();
+      };
+      socket.once("connect", allowed);
+      socket.once("error", (error) => {
+        if (/E2E loopback guard blocked/.test(error.message)) {
+          process.stderr.write(error.message);
+          process.exit(8);
+        }
+        allowed();
+      });
+    `);
+
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    expect(child.stdout).toBe("LOOPBACK_ALLOWED");
+  });
+
+  it("does not install or alter named exports when E2E_LOOPBACK_ONLY is disabled", () => {
+    const child = runGuardChild(`
+      import http, { request } from "node:http";
+      const { isLoopbackGuardInstalled } = await import(process.env.GUARD_MODULE_URL);
+      process.stdout.write(JSON.stringify({
+        installed: isLoopbackGuardInstalled(),
+        identityPreserved: request === http.request,
+      }));
+    `, false);
+
+    expect(child.error).toBeUndefined();
+    expect(child.status).toBe(0);
+    expect(JSON.parse(child.stdout)).toEqual({
+      installed: false,
+      identityPreserved: true,
+    });
   });
 
   it("removes the random SQLite directory including database, WAL, and SHM files", async () => {

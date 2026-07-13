@@ -1,7 +1,10 @@
 import http from "node:http";
 import https from "node:https";
+import { syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import tls from "node:tls";
+
+let loopbackGuardInstalled = false;
 
 function normalizedHostname(hostname) {
   return String(hostname).trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
@@ -23,6 +26,10 @@ export function assertLoopbackUrl(target) {
   const url = target instanceof URL ? target : new URL(String(target));
   if (!["http:", "https:", "ws:", "wss:"].includes(url.protocol)) return;
   if (!isLoopbackHostname(url.hostname)) blockedTarget(url.href);
+}
+
+export function isLoopbackGuardInstalled() {
+  return loopbackGuardInstalled;
 }
 
 function hostnameFromRequest(input, protocol) {
@@ -67,6 +74,9 @@ function guardConnection(original) {
 }
 
 function installLoopbackGuard() {
+  if (loopbackGuardInstalled) return;
+  loopbackGuardInstalled = true;
+
   if (typeof globalThis.fetch === "function") {
     const originalFetch = globalThis.fetch.bind(globalThis);
     globalThis.fetch = (input, init) => {
@@ -89,9 +99,19 @@ function installLoopbackGuard() {
   http.get = guardRequest(http.get, "http:");
   https.request = guardRequest(https.request, "https:");
   https.get = guardRequest(https.get, "https:");
+  http.Agent.prototype.createConnection = guardConnection(
+    http.Agent.prototype.createConnection,
+  );
+  https.Agent.prototype.createConnection = guardConnection(
+    https.Agent.prototype.createConnection,
+  );
   net.connect = guardConnection(net.connect);
   net.createConnection = guardConnection(net.createConnection);
+  net.Socket.prototype.connect = guardConnection(net.Socket.prototype.connect);
   tls.connect = guardConnection(tls.connect);
+  tls.TLSSocket.prototype.connect = guardConnection(tls.TLSSocket.prototype.connect);
+
+  syncBuiltinESMExports();
 }
 
 if (process.env.E2E_LOOPBACK_ONLY === "1") installLoopbackGuard();
