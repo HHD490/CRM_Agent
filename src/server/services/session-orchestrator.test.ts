@@ -669,7 +669,7 @@ it("uses the frozen runtime replay catalog for empty and populated reconciliatio
   ).toBe(true);
 });
 
-it("provider factory selects replay providers only in replay mode", () => {
+it("provider factory selects replay providers in replay mode", () => {
   const providers = createProviders({
     aiMode: "replay",
     replayScenario: goldenScenarios.enterpriseBudgetChange,
@@ -677,7 +677,6 @@ it("provider factory selects replay providers only in replay mode", () => {
 
   expect(providers.stt).toBeInstanceOf(ReplaySttProvider);
   expect(providers.analyzer).toBeInstanceOf(ReplayOpportunityAnalyzer);
-  expect(() => createProviders({ aiMode: "live" })).toThrow(/unsupported AI_MODE/i);
 });
 
 it("reports a missing session before trying to persist a final segment", async () => {

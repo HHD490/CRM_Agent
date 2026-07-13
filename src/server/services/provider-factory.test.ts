@@ -1,0 +1,117 @@
+import { describe, expect, it, vi } from "vitest";
+
+import { buildAnalysisContext } from "@/lib/domain/context";
+import { OpenAIOpportunityAnalyzer, type OpenAIAnalyzerClient } from "@/server/providers/analyzer/openai-analyzer";
+import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
+import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
+import { createProviders } from "@/server/services/provider-factory";
+import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
+
+function liveClient() {
+  const create = vi.fn(async (_request: unknown) => {
+    void _request;
+    return {
+      output_text: JSON.stringify({
+        detectedDomain: "general",
+        rollingSummary: "",
+        suggestions: [],
+      }),
+      output: [],
+    };
+  });
+  return {
+    client: { responses: { create } } as unknown as OpenAIAnalyzerClient,
+    create,
+  };
+}
+
+describe("createProviders", () => {
+  it("keeps replay mode fully offline and does not require an API key", () => {
+    const providers = createProviders({
+      aiMode: "replay",
+      replayScenario: goldenScenarios.enterpriseBudgetChange,
+      openAIKey: undefined,
+    });
+
+    expect(providers.stt).toBeInstanceOf(ReplaySttProvider);
+    expect(providers.analyzer).toBeInstanceOf(ReplayOpportunityAnalyzer);
+  });
+
+  it("fails live startup clearly when OPENAI_API_KEY is missing", () => {
+    expect(() =>
+      createProviders({
+        aiMode: "live",
+        openAIKey: "",
+      }),
+    ).toThrow(/OPENAI_API_KEY is required when AI_MODE=live/);
+  });
+
+  it("uses the structured analyzer with gpt-5-mini while STT remains replay", async () => {
+    const fake = liveClient();
+    const previousModel = process.env.OPPORTUNITY_MODEL;
+    delete process.env.OPPORTUNITY_MODEL;
+    try {
+      const providers = createProviders({
+        aiMode: "live",
+        replayScenario: goldenScenarios.enterpriseBudgetChange,
+        openAIKey: "test-key",
+        openAIClient: fake.client,
+      });
+
+      expect(providers.stt).toBeInstanceOf(ReplaySttProvider);
+      expect(providers.analyzer).toBeInstanceOf(OpenAIOpportunityAnalyzer);
+      await providers.analyzer.analyze(
+        buildAnalysisContext({
+          mode: "incremental",
+          domain: "general",
+          domainMode: "auto",
+          rollingSummary: "",
+          segments: [],
+          opportunities: [],
+          suppressedEvidenceIds: [],
+        }),
+      );
+      expect(fake.create).toHaveBeenCalledWith(
+        expect.objectContaining({ model: "gpt-5-mini" }),
+      );
+    } finally {
+      if (previousModel === undefined) delete process.env.OPPORTUNITY_MODEL;
+      else process.env.OPPORTUNITY_MODEL = previousModel;
+    }
+  });
+
+  it("honors OPPORTUNITY_MODEL in live mode", async () => {
+    const fake = liveClient();
+    const providers = createProviders({
+      aiMode: "live",
+      replayScenario: goldenScenarios.enterpriseBudgetChange,
+      openAIKey: "test-key",
+      opportunityModel: "configured-model",
+      openAIClient: fake.client,
+    });
+
+    await providers.analyzer.analyze(
+      buildAnalysisContext({
+        mode: "reconcile",
+        domain: "general",
+        domainMode: "manual",
+        rollingSummary: "",
+        segments: [],
+        opportunities: [],
+        suppressedEvidenceIds: [],
+      }),
+    );
+    expect(fake.create).toHaveBeenCalledWith(
+      expect.objectContaining({ model: "configured-model" }),
+    );
+  });
+
+  it("rejects unsupported modes", () => {
+    expect(() =>
+      createProviders({
+        aiMode: "invalid",
+        replayScenario: goldenScenarios.enterpriseBudgetChange,
+      }),
+    ).toThrow(/Unsupported AI_MODE: invalid/);
+  });
+});
