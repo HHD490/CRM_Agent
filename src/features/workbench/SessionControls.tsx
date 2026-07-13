@@ -50,6 +50,8 @@ export function SessionControls({
   onStopRealtime,
 }: SessionControlsProps) {
   const isRealtime = projection.sourceType === "realtime";
+  const sessionTerminal = isRealtime
+    && ["ended", "disconnected", "failed"].includes(projection.status);
   const visibleStatus = isRealtime && realtimeStatus !== "idle"
     ? realtimeStatus
     : projection.status;
@@ -129,7 +131,11 @@ export function SessionControls({
           </div>
           <p className="timing-note">{timingNote}</p>
           <div className="realtime-actions">
-            {realtimeStatus === "stopping" ? (
+            {sessionTerminal ? (
+              <button type="button" className="secondary-action" disabled>
+                会话已终止
+              </button>
+            ) : realtimeStatus === "stopping" ? (
               <button type="button" className="secondary-action" disabled>
                 正在收口
               </button>

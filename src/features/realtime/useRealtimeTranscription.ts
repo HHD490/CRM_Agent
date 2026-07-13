@@ -42,6 +42,7 @@ export interface RealtimeProjectionUpdate {
 
 export interface UseRealtimeTranscriptionOptions {
   sessionId: string;
+  sessionStatus?: string;
   speakerMap?: Record<string, "sales" | "customer" | "unknown">;
   onProjection?: (update: RealtimeProjectionUpdate) => void;
   environment?: RealtimeEnvironment;
@@ -103,6 +104,7 @@ function useLatest<Value>(value: Value) {
 
 export function useRealtimeTranscription({
   sessionId,
+  sessionStatus = "active",
   speakerMap,
   onProjection,
   environment,
@@ -116,6 +118,7 @@ export function useRealtimeTranscription({
   const environmentRef = useLatest(environment ?? defaultEnvironment);
   const onProjectionRef = useLatest(onProjection);
   const sessionIdRef = useLatest(sessionId);
+  const sessionStatusRef = useLatest(sessionStatus);
   const mountedRef = useRef(true);
   const sessionEpochRef = useRef(0);
   const statusRef = useRef<RealtimeStatus>("idle");
@@ -133,6 +136,9 @@ export function useRealtimeTranscription({
   const sequenceRef = useRef(0);
   const lastAppliedSequenceRef = useRef(0);
   const currentPartialItemRef = useRef<string | null>(null);
+  const terminalRef = useRef(
+    sessionStatus === "ended" || sessionStatus === "disconnected" || sessionStatus === "failed",
+  );
 
   const updateStatus = useCallback((next: RealtimeStatus) => {
     statusRef.current = next;
@@ -305,7 +311,45 @@ export function useRealtimeTranscription({
     setActiveSpeakerState(speaker);
   }, []);
 
+  const persistTransportTerminal = useCallback((
+    nextStatus: "disconnected" | "failed",
+  ): Promise<void> => {
+    terminalRef.current = true;
+    const owner: MutationOwner = {
+      sessionId,
+      epoch: sessionEpochRef.current,
+    };
+    const mutationEnvironment = environmentRef.current;
+    return enqueueMutation(async () => {
+      try {
+        const response = await mutationEnvironment.fetch(
+          `/api/sessions/${encodeURIComponent(sessionId)}/disconnect`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ status: nextStatus }),
+          },
+        );
+        if (!response.ok) throw new Error("terminal persistence failed");
+        const projection: unknown = await response.json();
+        applyProjection(owner, projection, null, mutationEnvironment.now());
+      } catch {
+        appendOwnedError(owner, errorMessage("连接终态保存失败"));
+      }
+    });
+  }, [
+    appendOwnedError,
+    applyProjection,
+    enqueueMutation,
+    environmentRef,
+    sessionId,
+  ]);
+
   const start = useCallback(async () => {
+    if (
+      terminalRef.current ||
+      ["ended", "disconnected", "failed"].includes(sessionStatusRef.current)
+    ) return;
     const generation = ++connectionGenerationRef.current;
     const env = environmentRef.current;
     const isCurrent = () =>
@@ -314,6 +358,7 @@ export function useRealtimeTranscription({
       if (isCurrent()) {
         appendError("当前浏览器无法访问麦克风");
         updateStatus("disconnected");
+        await persistTransportTerminal("failed");
       }
       return;
     }
@@ -321,6 +366,7 @@ export function useRealtimeTranscription({
       if (isCurrent()) {
         appendError("当前浏览器不支持 WebRTC");
         updateStatus("disconnected");
+        await persistTransportTerminal("failed");
       }
       return;
     }
@@ -328,6 +374,7 @@ export function useRealtimeTranscription({
       if (isCurrent()) {
         appendError("当前浏览器不支持本地录音");
         updateStatus("disconnected");
+        await persistTransportTerminal("failed");
       }
       return;
     }
@@ -430,12 +477,16 @@ export function useRealtimeTranscription({
           resourcesRef.current !== resources ||
           connectionGenerationRef.current !== resources.generation
         ) return;
+        terminalRef.current = true;
         resourcesRef.current = null;
-        void disposeResources(resources).finally(() => {
+        void disposeResources(resources).finally(async () => {
           if (
             mountedRef.current &&
             connectionGenerationRef.current === generation
-          ) updateStatus("disconnected");
+          ) {
+            updateStatus("disconnected");
+            await persistTransportTerminal("disconnected");
+          }
         });
       };
       const onConnectionStateChange: RealtimeEventListener = () => {
@@ -504,6 +555,7 @@ export function useRealtimeTranscription({
       if (isCurrent()) {
         appendError("实时转写连接失败，请重试");
         updateStatus("disconnected");
+        await persistTransportTerminal("failed");
       }
     }
   }, [
@@ -513,7 +565,9 @@ export function useRealtimeTranscription({
     disposeUnpublished,
     environmentRef,
     queueCompletion,
+    persistTransportTerminal,
     sessionId,
+    sessionStatusRef,
     updateStatus,
   ]);
 
@@ -523,6 +577,7 @@ export function useRealtimeTranscription({
       epoch: sessionEpochRef.current,
     };
     const generation = ++connectionGenerationRef.current;
+    terminalRef.current = true;
     updateStatus("stopping");
     await cleanupConnection();
     if (connectionGenerationRef.current !== generation) return;
@@ -549,15 +604,40 @@ export function useRealtimeTranscription({
         }
       }
 
+      const finalizedAtMs = mutationEnvironment.now();
       try {
-        const finalizedAtMs = mutationEnvironment.now();
         const response = await mutationEnvironment.fetch(
-          `/api/sessions/${encodeURIComponent(sessionId)}/reconcile`,
+          `/api/sessions/${encodeURIComponent(sessionId)}/finish`,
           { method: "POST" },
         );
-        if (!response.ok) throw new Error("reconciliation failed");
-        const projection: unknown = await response.json();
-        applyProjection(owner, projection, null, finalizedAtMs);
+        const body: unknown = await response.json();
+        if (response.ok) {
+          applyProjection(owner, body, null, finalizedAtMs);
+          return;
+        }
+        if (
+          body &&
+          typeof body === "object" &&
+          "session" in body
+        ) {
+          applyProjection(
+            owner,
+            (body as { session: unknown }).session,
+            null,
+            finalizedAtMs,
+          );
+        }
+        const message =
+          body &&
+          typeof body === "object" &&
+          "error" in body &&
+          (body as { error?: { message?: unknown } }).error?.message;
+        appendOwnedError(
+          owner,
+          typeof message === "string"
+            ? errorMessage(message)
+            : errorMessage("会话收口失败"),
+        );
       } catch {
         appendOwnedError(owner, errorMessage("会话收口失败"));
       }
@@ -596,16 +676,15 @@ export function useRealtimeTranscription({
         },
       );
       if (!patch.ok) throw new Error("speaker mapping update failed");
-      const response = await mutationEnvironment.fetch(
-        `/api/sessions/${encodeURIComponent(sessionId)}/reconcile`,
-        { method: "POST" },
-      );
-      if (!response.ok) throw new Error("speaker mapping reconciliation failed");
-      const projection: unknown = await response.json();
+      const projection: unknown = await patch.json();
       const timestamp = mutationEnvironment.now();
       applyProjection(owner, projection, null, timestamp);
     });
   }, [applyProjection, enqueueMutation, environmentRef, sessionId]);
+
+  useEffect(() => {
+    terminalRef.current = ["ended", "disconnected", "failed"].includes(sessionStatus);
+  }, [sessionId, sessionStatus]);
 
   useEffect(() => {
     mountedRef.current = true;

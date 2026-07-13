@@ -71,6 +71,10 @@ export const updateSessionSchema = z.object({
   domainMode: z.enum(["auto", "manual"]).optional(),
 }).strict().refine((value) => Object.keys(value).length > 0, "empty update");
 
+export const realtimeDisconnectSchema = z.object({
+  status: z.enum(["disconnected", "failed"]),
+}).strict();
+
 export const finalSegmentSchema = transcriptSegmentSchema;
 
 export const manualOpportunityFieldsSchema: z.ZodType<OpportunitySuggestionFields> = z.object({

@@ -38,7 +38,18 @@ export async function PATCH(request: Request, context: RouteContext): Promise<Re
       );
     }
     if (reconciliationRequired) {
-      await app.orchestrator.reconcile(sessionId);
+      try {
+        await app.orchestrator.reconcile(sessionId);
+      } catch {
+        return Response.json({
+          error: {
+            code: "reconciliation_pending",
+            message: "配置已保存，商机收口待重试",
+            retryable: true,
+          },
+          session: sessionProjection(app, sessionId),
+        }, { status: 503 });
+      }
     }
     return Response.json(sessionProjection(app, sessionId));
   });

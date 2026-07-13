@@ -249,6 +249,36 @@ describe("Workbench", () => {
     expect(screen.getByDisplayValue("设备采购（手动）")).toBeVisible();
   });
 
+  it("keeps a persisted domain update when reconciliation is pending", async () => {
+    const persisted = budgetChangeProjection({
+      domain: "equipment_procurement",
+      domainMode: "manual",
+      reconciliationRequired: true,
+    });
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 503,
+      json: async () => ({
+        error: {
+          code: "reconciliation_pending",
+          message: "配置已保存，商机收口待重试",
+          retryable: true,
+        },
+        session: persisted,
+      }),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<Workbench initialProjection={budgetChangeProjection()} />);
+
+    fireEvent.change(screen.getByLabelText("领域识别"), {
+      target: { value: "equipment_procurement" },
+    });
+
+    expect(await screen.findByDisplayValue("设备采购（手动）")).toBeVisible();
+    expect(screen.getByRole("alert")).toHaveTextContent("配置已保存，商机收口待重试");
+    expect(screen.getByRole("alert")).not.toHaveTextContent("当前结果未改变");
+  });
+
   it("maps imported speakers and exposes realtime current-speaker selection", async () => {
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,

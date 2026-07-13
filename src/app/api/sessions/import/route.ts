@@ -150,12 +150,21 @@ async function requestFile(request: Request): Promise<{
       ? rawTitle.trim().slice(0, 200)
       : "录音导入";
     const rawReplayScenario = form.get("replayScenario");
+    const aiMode = process.env.AI_MODE ?? "replay";
+    if (aiMode === "replay" && rawReplayScenario === null) {
+      throw new ImportRequestError(
+        400,
+        "validation_error",
+        "回放模式不接受普通录音，仅允许内置回放场景",
+        false,
+      );
+    }
     let replayScenario: ReplayScenarioId | null = null;
     if (rawReplayScenario !== null) {
       const isAllowed =
         typeof rawReplayScenario === "string" &&
         Object.hasOwn(REPLAY_CATALOG, rawReplayScenario) &&
-        (process.env.AI_MODE ?? "replay") === "replay";
+        aiMode === "replay";
       if (!isAllowed) {
         throw new ImportRequestError(
           400,

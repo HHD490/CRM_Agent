@@ -189,19 +189,25 @@ export function SessionStart({ replayMode, initialMode }: SessionStartProps) {
           <div>
             <h2 id="upload-title">导入客户沟通录音</h2>
             <p>支持 MP3、WAV、M4A；PoC 演示材料不超过 10 分钟、25 MB。</p>
+            {replayMode ? (
+              <p className="inline-warning">
+                回放模式不接受普通录音；请使用下方经过允许的黄金演示数据集，真实录音需切换到 live 模式。
+              </p>
+            ) : null}
           </div>
           <label className="file-input">
             <span>选择音频文件</span>
             <input
               type="file"
               accept=".mp3,.wav,.m4a,audio/mpeg,audio/wav,audio/mp4"
+              disabled={replayMode}
               onChange={(event) => setFile(event.target.files?.[0] ?? null)}
             />
           </label>
           <button
             className="primary-action"
             type="button"
-            disabled={!file || busy}
+            disabled={replayMode || !file || busy}
             onClick={() => { if (file) void runImport(file); }}
           >
             {busy ? "正在创建会话…" : "导入并识别"}

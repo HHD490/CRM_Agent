@@ -25,6 +25,31 @@ async function responseProjection(response: Response): Promise<WorkbenchProjecti
   return body;
 }
 
+interface SessionMutationResult {
+  projection: WorkbenchProjection;
+  warning: string | null;
+}
+
+async function sessionMutationResult(response: Response): Promise<SessionMutationResult> {
+  const body: unknown = await response.json();
+  if (response.ok) {
+    if (!isWorkbenchProjection(body)) throw new Error("invalid projection");
+    return { projection: body, warning: null };
+  }
+  if (typeof body !== "object" || body === null) throw new Error("request failed");
+  const result = body as { error?: unknown; session?: unknown };
+  if (!isWorkbenchProjection(result.session)) throw new Error("request failed");
+  if (typeof result.error !== "object" || result.error === null) throw new Error("request failed");
+  const error = result.error as { code?: unknown; message?: unknown };
+  if (error.code !== "reconciliation_pending") throw new Error("request failed");
+  return {
+    projection: result.session,
+    warning: typeof error.message === "string"
+      ? error.message
+      : "配置已保存，商机收口待重试",
+  };
+}
+
 export function Workbench({ initialProjection, replayMode = false }: WorkbenchProps) {
   const [projection, setProjection] = useState(initialProjection);
   const [highlightedSegmentId, setHighlightedSegmentId] = useState<string | null>(null);
@@ -40,6 +65,7 @@ export function Workbench({ initialProjection, replayMode = false }: WorkbenchPr
 
   const realtime = useRealtimeTranscription({
     sessionId: projection.sessionId,
+    sessionStatus: projection.status,
     speakerMap: projection.speakerMap,
     onProjection: applyRealtimeProjection,
   });
@@ -97,7 +123,9 @@ export function Workbench({ initialProjection, replayMode = false }: WorkbenchPr
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
-      setProjection(await responseProjection(response));
+      const result = await sessionMutationResult(response);
+      setProjection(result.projection);
+      if (result.warning) setMutationError(result.warning);
     } catch {
       setMutationError("领域设置更新失败，当前结果未改变");
     } finally {
@@ -118,7 +146,9 @@ export function Workbench({ initialProjection, replayMode = false }: WorkbenchPr
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ speakerMap: next }),
       });
-      setProjection(await responseProjection(response));
+      const result = await sessionMutationResult(response);
+      setProjection(result.projection);
+      if (result.warning) setMutationError(result.warning);
     } catch {
       setMutationError("说话人映射更新失败，当前结果未改变");
     } finally {

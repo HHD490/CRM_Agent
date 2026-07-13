@@ -102,4 +102,16 @@ describe("SessionStart", () => {
     expect(enterpriseForm.get("title")).toBe("黄金演示数据集 · 华东 CRM 回放");
     expect(enterpriseForm.get("replayScenario")).toBe("enterprise_budget_change");
   });
+
+  it("disables arbitrary recording upload and explains the replay trust boundary", () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    render(<SessionStart replayMode initialMode="upload" />);
+
+    expect(screen.getByLabelText("选择音频文件")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "导入并识别" })).toBeDisabled();
+    expect(screen.getByText(/回放模式不接受普通录音/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "载入黄金演示数据集" })).toBeEnabled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
 });

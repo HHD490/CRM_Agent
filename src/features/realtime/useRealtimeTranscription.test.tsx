@@ -215,6 +215,26 @@ afterEach(() => {
 });
 
 describe("useRealtimeTranscription", () => {
+  it.each(["ended", "disconnected", "failed"])(
+    "does not start a reloaded terminal %s session",
+    async (sessionStatus) => {
+      const harness = createHarness();
+      const { result } = renderHook(() =>
+        useRealtimeTranscription({
+          sessionId: "session-1",
+          sessionStatus,
+          environment: harness.environment,
+        }),
+      );
+
+      await act(() => result.current.start());
+
+      expect(result.current.status).toBe("idle");
+      expect(harness.peers).toHaveLength(0);
+      expect(harness.fetch).not.toHaveBeenCalled();
+    },
+  );
+
   it("cancels a connecting generation stopped during getUserMedia", async () => {
     const media = deferred<RealtimeMediaStream>();
     const track = trackedStream();
@@ -418,12 +438,11 @@ describe("useRealtimeTranscription", () => {
   });
 
   it("does not apply an old mapping projection after the session changes", async () => {
-    const oldReconcile = deferred<Response>();
+    const oldPatch = deferred<Response>();
     const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = String(input);
       if (url.endsWith("/realtime/call")) return response("answer");
-      if (init?.method === "PATCH") return response({ marker: "old-patch" });
-      if (url.endsWith("/reconcile")) return oldReconcile.promise;
+      if (init?.method === "PATCH") return oldPatch.promise;
       return response({ marker: "other" });
     });
     const harness = createHarness({ fetch });
@@ -450,10 +469,11 @@ describe("useRealtimeTranscription", () => {
     await flushMicrotasks();
     await act(() => hook.result.current.start());
 
-    oldReconcile.resolve(response({ marker: "old-mapping" }));
+    oldPatch.resolve(response({ marker: "old-mapping" }));
     await act(async () => mapping);
     expect(newApplied).toEqual([]);
     expect(hook.result.current.status).toBe("connected");
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/reconcile"))).toBe(false);
   });
 
   it("does not apply an old final reconcile error after the session changes", async () => {
@@ -591,7 +611,7 @@ describe("useRealtimeTranscription", () => {
     ]);
   });
 
-  it("waits for an in-flight segment projection before a newer reconciliation", async () => {
+  it("waits for an in-flight segment projection before applying the newer PATCH projection", async () => {
     vi.useFakeTimers();
     let releaseSegment!: (value: Response) => void;
     const pendingSegment = new Promise<Response>((resolve) => { releaseSegment = resolve; });
@@ -600,8 +620,8 @@ describe("useRealtimeTranscription", () => {
       const url = String(input);
       if (url.endsWith("/realtime/call")) return response("answer");
       if (url.endsWith("/segments")) return pendingSegment;
-      if (url.endsWith("/reconcile")) return response({ marker: "newer-reconciliation" });
-      return response({ marker: "mapping-patch" });
+      if (_init?.method === "PATCH") return response({ marker: "newer-mapping" });
+      return response({ marker: "other" });
     });
     const harness = createHarness({ fetch });
     const applied: Array<{ sequence: number; projection: unknown }> = [];
@@ -632,8 +652,9 @@ describe("useRealtimeTranscription", () => {
     await act(async () => mapping);
     expect(applied).toEqual([
       { sequence: 1, projection: { marker: "segment" } },
-      { sequence: 2, projection: { marker: "newer-reconciliation" } },
+      { sequence: 2, projection: { marker: "newer-mapping" } },
     ]);
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/reconcile"))).toBe(false);
   });
 
   it("serializes pending and in-flight completions around a speaker-map mutation", async () => {
@@ -650,7 +671,6 @@ describe("useRealtimeTranscription", () => {
           : response({ marker: "segment-2" });
       }
       if (init?.method === "PATCH") return response({ marker: "mapping-patch" });
-      if (url.endsWith("/reconcile")) return response({ marker: "mapping-reconcile" });
       return response({});
     });
     const harness = createHarness({ fetch });
@@ -686,12 +706,13 @@ describe("useRealtimeTranscription", () => {
     const mutationOrder = fetch.mock.calls
       .filter(([input]) => !String(input).endsWith("/realtime/call"))
       .map(([input, init]) => init?.method === "PATCH" ? "PATCH" : String(input).split("/").at(-1));
-    expect(mutationOrder).toEqual(["segments", "PATCH", "reconcile", "segments"]);
+    expect(mutationOrder).toEqual(["segments", "PATCH", "segments"]);
     expect(applied).toEqual([
       { sequence: 1, projection: { marker: "segment-1" } },
-      { sequence: 2, projection: { marker: "mapping-reconcile" } },
+      { sequence: 2, projection: { marker: "mapping-patch" } },
       { sequence: 3, projection: { marker: "segment-2" } },
     ]);
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/reconcile"))).toBe(false);
   });
 
   it("locks the active speaker on the first delta for each turn", async () => {
@@ -717,24 +738,48 @@ describe("useRealtimeTranscription", () => {
     expect(speakers).toEqual(["manual_customer", "manual_sales"]);
   });
 
-  it("cleans listeners and microphone tracks on disconnect, then reconnects", async () => {
-    const harness = createHarness();
+  it("persists a transport disconnect, cleans resources, and cannot restart the terminal session", async () => {
+    const fetch = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
+      void _init;
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/disconnect")) {
+        return response({ sessionId: "session-1", status: "disconnected" });
+      }
+      return response({ sessionId: "session-1" });
+    });
+    const harness = createHarness({ fetch });
+    const projections: unknown[] = [];
     const { result } = renderHook(() =>
-      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        sessionStatus: "active",
+        environment: harness.environment,
+        onProjection: ({ projection }) => projections.push(projection),
+      }),
     );
     await act(() => result.current.start());
     expect(harness.peers[0]!.channel.listenerCount("message")).toBe(1);
 
     await act(async () => harness.peers[0]!.disconnect());
+    await flushMicrotasks();
     expect(result.current.status).toBe("disconnected");
     expect(harness.peers[0]!.channel.listenerCount("message")).toBe(0);
     expect(harness.peers[0]!.closed).toBe(true);
     expect(harness.stoppedTracks[0]).toHaveBeenCalledTimes(1);
+    const disconnectCall = fetch.mock.calls.find(([input]) =>
+      String(input).endsWith("/disconnect"));
+    expect(disconnectCall).toBeDefined();
+    expect(JSON.parse(String(disconnectCall?.[1]?.body))).toEqual({
+      status: "disconnected",
+    });
+    expect(projections).toEqual([
+      { sessionId: "session-1", status: "disconnected" },
+    ]);
 
     await act(() => result.current.start());
-    expect(result.current.status).toBe("connected");
-    expect(harness.peers).toHaveLength(2);
-    expect(harness.peers[1]!.channel.listenerCount("message")).toBe(1);
+    expect(result.current.status).toBe("disconnected");
+    expect(harness.peers).toHaveLength(1);
   });
 
   it("marks a data-channel close disconnected without dropping queued final text", async () => {
@@ -758,9 +803,14 @@ describe("useRealtimeTranscription", () => {
     expect(JSON.parse(String(
       segmentCalls(harness.fetch as ReturnType<typeof vi.fn>)[0]?.[1]?.body,
     ))).toMatchObject({ text: "断线前已完成" });
+    expect((harness.fetch as ReturnType<typeof vi.fn>).mock.calls.map(([input]) => String(input)))
+      .toEqual(expect.arrayContaining([
+        "/api/sessions/session-1/segments",
+        "/api/sessions/session-1/disconnect",
+      ]));
   });
 
-  it("waits for queued and in-flight segments before uploading audio and reconciling on stop", async () => {
+  it("waits for queued and in-flight segments before uploading audio and finishing on stop", async () => {
     vi.useFakeTimers();
     let releaseSegment!: (value: Response) => void;
     const pendingSegment = new Promise<Response>((resolve) => { releaseSegment = resolve; });
@@ -798,7 +848,7 @@ describe("useRealtimeTranscription", () => {
     const urls = fetch.mock.calls.map(([input]) => String(input));
     expect(urls.slice(-2)).toEqual([
       "/api/sessions/session-1/audio",
-      "/api/sessions/session-1/reconcile",
+      "/api/sessions/session-1/finish",
     ]);
     expect(result.current.status).toBe("stopped");
   });
@@ -822,7 +872,7 @@ describe("useRealtimeTranscription", () => {
     await act(() => second.result.current.stop());
   });
 
-  it("keeps final projections when audio upload fails and still reconciles", async () => {
+  it("keeps final projections when audio upload fails and still finishes", async () => {
     vi.useFakeTimers();
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
@@ -846,26 +896,50 @@ describe("useRealtimeTranscription", () => {
     expect(segmentCalls(fetch)).toHaveLength(1);
     await act(() => result.current.stop());
 
-    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/reconcile"))).toBe(true);
+    expect(fetch.mock.calls.some(([input]) => String(input).endsWith("/finish"))).toBe(true);
     expect(result.current.error).toMatch(/音频.*不可用/);
     expect(projections).toHaveLength(2);
     expect(result.current.status).toBe("stopped");
   });
 
-  it("reports reconciliation failure without deleting transcript state", async () => {
+  it("applies the terminal projection when finish reconciliation remains pending", async () => {
     const fetch = vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input);
       if (url.endsWith("/realtime/call")) return response("answer");
-      if (url.endsWith("/reconcile")) return response({ error: { message: "model timeout" } }, 500);
+      if (url.endsWith("/finish")) {
+        return response({
+          error: {
+            code: "reconciliation_pending",
+            message: "会话已结束，商机收口待重试",
+            retryable: true,
+          },
+          session: {
+            sessionId: "session-1",
+            status: "ended",
+            reconciliationRequired: true,
+          },
+        }, 503);
+      }
       return response({ sessionId: "session-1" });
     });
     const harness = createHarness({ fetch });
+    const projections: unknown[] = [];
     const { result } = renderHook(() =>
-      useRealtimeTranscription({ sessionId: "session-1", environment: harness.environment }),
+      useRealtimeTranscription({
+        sessionId: "session-1",
+        environment: harness.environment,
+        onProjection: ({ projection }) => projections.push(projection),
+      }),
     );
     await act(() => result.current.start());
     await act(() => result.current.stop());
-    expect(result.current.error).toMatch(/收口失败/);
+    expect(result.current.error).toMatch(/会话已结束.*收口待重试/);
+    expect(projections).toEqual([
+      expect.objectContaining({
+        status: "ended",
+        reconciliationRequired: true,
+      }),
+    ]);
     expect(result.current.status).toBe("stopped");
   });
 
@@ -881,6 +955,13 @@ describe("useRealtimeTranscription", () => {
     await act(() => result.current.start());
     expect(result.current.status).toBe("disconnected");
     expect(result.current.error).toContain(message);
-    expect(harness.fetch).not.toHaveBeenCalled();
+    expect(harness.fetch).toHaveBeenCalledWith(
+      "/api/sessions/session-1/disconnect",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "failed" }),
+      },
+    );
   });
 });

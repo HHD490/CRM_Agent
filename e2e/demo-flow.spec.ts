@@ -79,6 +79,21 @@ test("replay demo completes without external APIs", async ({ page }) => {
   }))).toBe(true);
 
   await page.getByRole("link", { name: "开始商机识别" }).click();
+  await expect(page.getByLabel("选择音频文件")).toBeDisabled();
+  await expect(page.getByText(/回放模式不接受普通录音/)).toBeVisible();
+  const rejectedUpload = await page.request.post("/api/sessions/import", {
+    multipart: {
+      file: {
+        name: "arbitrary.wav",
+        mimeType: "audio/wav",
+        buffer: Buffer.from([1]),
+      },
+      title: "不得伪装成回放的普通录音",
+    },
+  });
+  expect(rejectedUpload.status()).toBe(400);
+  expect(await rejectedUpload.text()).toMatch(/回放模式.*普通录音/);
+
   await page.getByRole("button", { name: "载入黄金演示数据集" }).click();
 
   await expect(page.getByText("演示回放")).toBeVisible();

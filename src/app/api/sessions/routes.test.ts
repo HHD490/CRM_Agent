@@ -15,6 +15,8 @@ import { createTestDatabase } from "@/test/support/test-database";
 import { DELETE as deleteOpportunity, PATCH as patchOpportunity } from "../opportunities/[opportunityId]/route";
 import { GET as listOpportunities } from "../opportunities/route";
 import { GET as getSession, PATCH as patchSession } from "./[sessionId]/route";
+import { POST as disconnectRealtimeSession } from "./[sessionId]/disconnect/route";
+import { POST as finishRealtimeSession } from "./[sessionId]/finish/route";
 import { POST as reconcileSession } from "./[sessionId]/reconcile/route";
 import { POST as postSegment } from "./[sessionId]/segments/route";
 import { POST as createSession } from "./route";
@@ -166,6 +168,131 @@ describe.sequential("session and opportunity API routes", () => {
       });
     });
   });
+
+  it("finishes a realtime session with server-owned reconciliation and endedAt", async () => {
+    const analyze = vi.fn(async () => ({
+      detectedDomain: "general" as const,
+      rollingSummary: "已收口",
+      suggestions: [],
+    }));
+    const runtime = testRuntime({ analyze }, ["session-live"]);
+    runtime.repositories.sessions.create({
+      id: "session-live", sourceType: "realtime", title: "现场沟通", domain: "general",
+      domainMode: "auto", status: "active",
+      speakerMap: { manual_customer: "customer", manual_sales: "sales" },
+      rollingSummary: "", reconciliationRequired: false,
+      audioPath: "data/audio/session-live.webm", createdAt: now, endedAt: null,
+    });
+    runtime.repositories.segments.insert(segment({
+      id: "realtime:session-live:item-1",
+      sessionId: "session-live",
+      speaker: "manual_customer",
+    }));
+
+    await inRuntime(runtime, async () => {
+      const response = await finishRealtimeSession(
+        request("/api/sessions/session-live/finish", "POST"),
+        params("sessionId", "session-live"),
+      );
+
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        sessionId: "session-live",
+        status: "ended",
+        endedAt: now,
+        reconciliationRequired: false,
+        audioPath: "data/audio/session-live.webm",
+      });
+      expect(analyze).toHaveBeenCalledOnce();
+    });
+  });
+
+  it("keeps a failed realtime finish terminal and returns a retryable pending projection", async () => {
+    const runtime = testRuntime({
+      analyze: vi.fn(async () => { throw new Error("provider down"); }),
+    }, ["session-live"]);
+    runtime.repositories.sessions.create({
+      id: "session-live", sourceType: "realtime", title: "现场沟通", domain: "general",
+      domainMode: "auto", status: "active",
+      speakerMap: { manual_customer: "customer", manual_sales: "sales" },
+      rollingSummary: "", reconciliationRequired: false,
+      audioPath: null, createdAt: now, endedAt: null,
+    });
+    runtime.repositories.segments.insert(segment({
+      id: "realtime:session-live:item-1",
+      sessionId: "session-live",
+      speaker: "manual_customer",
+    }));
+
+    await inRuntime(runtime, async () => {
+      const response = await finishRealtimeSession(
+        request("/api/sessions/session-live/finish", "POST"),
+        params("sessionId", "session-live"),
+      );
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        error: expect.objectContaining({
+          code: "reconciliation_pending",
+          message: expect.stringMatching(/会话已结束.*待重试/),
+          retryable: true,
+        }),
+        session: expect.objectContaining({
+          sessionId: "session-live",
+          status: "ended",
+          endedAt: now,
+          reconciliationRequired: true,
+          transcript: [expect.objectContaining({ text: expect.stringContaining("预算 50 万") })],
+        }),
+      });
+      expect(runtime.repositories.sessions.get("session-live")).toMatchObject({
+        status: "ended",
+        endedAt: now,
+        reconciliationRequired: true,
+      });
+    });
+  });
+
+  it.each(["disconnected", "failed"] as const)(
+    "persists realtime transport %s as terminal without deleting completed data",
+    async (status) => {
+      const runtime = testRuntime({ analyze: vi.fn() }, ["session-live"]);
+      runtime.repositories.sessions.create({
+        id: "session-live", sourceType: "realtime", title: "现场沟通", domain: "general",
+        domainMode: "auto", status: "active",
+        speakerMap: { manual_customer: "customer", manual_sales: "sales" },
+        rollingSummary: "", reconciliationRequired: false,
+        audioPath: null, createdAt: now, endedAt: null,
+      });
+      runtime.repositories.segments.insert(segment({
+        id: "realtime:session-live:item-1",
+        sessionId: "session-live",
+        speaker: "manual_customer",
+      }));
+      runtime.repositories.saveTransition("session-live", {
+        opportunities: [opportunity("opp-live")],
+        events: [],
+        rejected: [],
+        suppressedEvidenceSegmentIds: [],
+      });
+
+      await inRuntime(runtime, async () => {
+        const response = await disconnectRealtimeSession(
+          request("/api/sessions/session-live/disconnect", "POST", { status }),
+          params("sessionId", "session-live"),
+        );
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({
+          status,
+          endedAt: now,
+          reconciliationRequired: true,
+          transcript: [expect.objectContaining({ id: "realtime:session-live:item-1" })],
+          opportunities: [expect.objectContaining({ id: "opp-live" })],
+        });
+      });
+    },
+  );
 
   it("does not let ordinary JSON clients create replay-trusted sessions", async () => {
     const runtime = testRuntime({ analyze: vi.fn() }, ["must-not-be-used"]);
@@ -456,7 +583,19 @@ describe.sequential("session and opportunity API routes", () => {
     await inRuntime(runtime, async () => {
       const body = { speakerMap: { "speaker-1": "customer" as const } };
       const first = await patchSession(request("/api/sessions/session-1", "PATCH", body), params("sessionId", "session-1"));
-      expect(first.status).toBe(500);
+      expect(first.status).toBe(503);
+      expect(await first.json()).toMatchObject({
+        error: {
+          code: "reconciliation_pending",
+          message: "配置已保存，商机收口待重试",
+          retryable: true,
+        },
+        session: {
+          speakerMap: { "speaker-1": "customer" },
+          reconciliationRequired: true,
+          transcript: [{ role: "customer" }],
+        },
+      });
       expect(runtime.repositories.sessions.get("session-1")).toMatchObject({ reconciliationRequired: true });
 
       const retry = await patchSession(request("/api/sessions/session-1", "PATCH", body), params("sessionId", "session-1"));

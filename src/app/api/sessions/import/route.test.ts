@@ -2,7 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TranscriptSegment } from "@/lib/domain/types";
 import { GET as listOpportunities } from "@/app/api/opportunities/route";
@@ -181,6 +181,10 @@ afterEach(async () => {
 });
 
 describe.sequential("recording import route", () => {
+  beforeEach(() => {
+    vi.stubEnv("AI_MODE", "live");
+  });
+
   it("stores server-owned audio and streams final-only analysis with one complete terminal", async () => {
     const analyzer = {
       analyze: vi.fn(async () => ({
@@ -535,6 +539,27 @@ describe.sequential("recording import route", () => {
       {
         type: "error",
         error: expect.objectContaining({ code: "validation_error", retryable: false }),
+      },
+    ]);
+    expect(runtime.repositories.sessions.list()).toEqual([]);
+  });
+
+  it("rejects an ordinary recording in replay mode before durable state", async () => {
+    vi.stubEnv("AI_MODE", "replay");
+    const runtime = await testRuntime({ stt: new FixtureStt([]) });
+    const request = await importRequest(wavWithDeclaredDuration(9));
+
+    const response = await withRuntime(runtime, () => importRecording(request));
+
+    expect(response.status).toBe(400);
+    expect(await lines(response)).toEqual([
+      {
+        type: "error",
+        error: expect.objectContaining({
+          code: "validation_error",
+          message: expect.stringMatching(/回放模式.*普通录音/),
+          retryable: false,
+        }),
       },
     ]);
     expect(runtime.repositories.sessions.list()).toEqual([]);
