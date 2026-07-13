@@ -1,17 +1,32 @@
 import { buildAnalysisContext } from "@/lib/domain/context";
-import { applySuggestion } from "@/lib/domain/state-manager";
-import type { TranscriptSegment } from "@/lib/domain/types";
-import { createTestDatabase } from "@/server/db/client";
+import {
+  applySuggestion,
+  type RejectedChange,
+} from "@/lib/domain/state-manager";
+import type {
+  Opportunity,
+  OpportunityEvent,
+  TranscriptSegment,
+} from "@/lib/domain/types";
 import { createRepositories } from "@/server/db/repositories";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
-import {
-  goldenScenarioFixtures,
-  type GoldenScenarioId,
-} from "@/test/fixtures/golden-scenarios";
-
-import { createProviders } from "./provider-factory";
 
 type OrchestratorRepositories = ReturnType<typeof createRepositories>;
+const policyRejectionReasons = new Set(["manual_lock", "suppressed_evidence"]);
+
+function uniqueRejected(changes: RejectedChange[]): RejectedChange[] {
+  const seen = new Set<string>();
+  return changes.filter((change) => {
+    const key = JSON.stringify([
+      change.field ?? null,
+      change.reason,
+      change.evidenceSegmentIds,
+    ]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 export interface SessionOrchestratorDependencies {
   repositories: OrchestratorRepositories;
@@ -55,7 +70,11 @@ export class SessionOrchestrator {
     const input = this.repositories.sessions.analysisInput(sessionId);
     if (!input) throw new Error(`Session not found: ${sessionId}`);
 
-    const context = buildAnalysisContext({ ...input, includeAllSegments });
+    const context = buildAnalysisContext({
+      ...input,
+      mode: includeAllSegments ? "reconcile" : "incremental",
+      includeAllSegments,
+    });
     const result = await this.analyzer.analyze(context);
     if (context.domainMode === "auto") {
       this.repositories.sessions.setDomain(sessionId, result.detectedDomain);
@@ -68,38 +87,55 @@ export class SessionOrchestrator {
     const hasMappedCustomer = input.segments.some(
       ({ role }) => role === "customer",
     );
+    let current: Opportunity[] =
+      this.repositories.opportunities.listBySession(sessionId);
+    const existingEventIds = this.repositories.events.idsBySession(sessionId);
+    const suppressedEvidenceSegmentIds =
+      this.repositories.suppressedEvidence.listBySession(sessionId);
+    const events: OpportunityEvent[] = [];
+    const rejected: RejectedChange[] = [];
+    const newlySuppressedEvidenceSegmentIds: string[] = [];
     for (const suggestion of result.suggestions) {
       if (!hasMappedCustomer && suggestion.operation !== "NOOP") continue;
-      const current = this.repositories.opportunities.listBySession(sessionId);
       const transition = applySuggestion({
         opportunities: current,
         suggestion,
         actor: "ai",
         now: this.now(),
         idFactory: this.idFactory,
-        existingEventIds: this.repositories.events.idsBySession(sessionId),
-        suppressedEvidenceSegmentIds:
-          this.repositories.suppressedEvidence.listBySession(sessionId),
+        existingEventIds: [
+          ...existingEventIds,
+          ...events.map(({ id }) => id),
+        ],
+        suppressedEvidenceSegmentIds: [
+          ...suppressedEvidenceSegmentIds,
+          ...newlySuppressedEvidenceSegmentIds,
+        ],
       });
-      this.repositories.saveTransition(sessionId, transition);
+      const structuralRejections = transition.rejected.filter(
+        ({ reason }) => !policyRejectionReasons.has(reason),
+      );
+      if (structuralRejections.length > 0) {
+        throw new Error(
+          `Suggestion batch rejected: ${structuralRejections
+            .map(({ reason }) => reason)
+            .join(", ")}`,
+        );
+      }
+      current = transition.opportunities;
+      events.push(...transition.events);
+      rejected.push(...transition.rejected);
+      newlySuppressedEvidenceSegmentIds.push(
+        ...transition.suppressedEvidenceSegmentIds,
+      );
     }
+    this.repositories.saveTransition(sessionId, {
+      opportunities: current,
+      events,
+      rejected: uniqueRejected(rejected),
+      suppressedEvidenceSegmentIds: [
+        ...new Set(newlySuppressedEvidenceSegmentIds),
+      ],
+    });
   }
-}
-
-export function createReplayOrchestrator(
-  scenarioId: GoldenScenarioId,
-): SessionOrchestrator {
-  const fixture = goldenScenarioFixtures[scenarioId];
-  const providers = createProviders({ aiMode: "replay", replayFixture: fixture });
-  const ids = [...fixture.generatedIds];
-  return new SessionOrchestrator({
-    repositories: createRepositories(createTestDatabase()),
-    analyzer: providers.analyzer,
-    now: () => "2026-07-13T00:00:00.000Z",
-    idFactory: () => {
-      const id = ids.shift();
-      if (!id) throw new Error(`Replay fixture exhausted IDs: ${scenarioId}`);
-      return id;
-    },
-  });
 }

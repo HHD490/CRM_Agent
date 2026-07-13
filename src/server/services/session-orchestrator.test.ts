@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { buildAnalysisContext } from "@/lib/domain/context";
+import { DOMAIN_PACKS } from "@/lib/domain/domain-packs";
 import type {
   AnalysisResult,
   OpportunitySuggestion,
@@ -9,17 +10,16 @@ import type {
 import { createTestDatabase } from "@/server/db/client";
 import { createRepositories } from "@/server/db/repositories";
 import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
+import type { ReplayAnalysisVariants } from "@/server/providers/analyzer/replay-analyzer";
 import type {
   AnalysisContext,
   OpportunityAnalyzer,
 } from "@/server/providers/analyzer/types";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import { createProviders } from "@/server/services/provider-factory";
-import {
-  createReplayOrchestrator,
-  SessionOrchestrator,
-} from "@/server/services/session-orchestrator";
+import { SessionOrchestrator } from "@/server/services/session-orchestrator";
 import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
+import { createReplayOrchestrator } from "@/test/support/replay-orchestrator";
 
 function makeSession(
   id = "session-1",
@@ -72,6 +72,13 @@ function noopResult(overrides: Partial<AnalysisResult> = {}): AnalysisResult {
   };
 }
 
+function replayEntry(result: AnalysisResult): ReplayAnalysisVariants {
+  return {
+    incremental: result,
+    reconcile: { empty: result, populated: result },
+  };
+}
+
 function createSuggestion(
   fields: OpportunitySuggestion["fields"],
   evidenceId: string,
@@ -120,6 +127,7 @@ it("uses both the 20-segment and 120-second rolling context ceilings", () => {
   );
 
   const context = buildAnalysisContext({
+    mode: "incremental",
     domain: "general",
     domainMode: "auto",
     rollingSummary: "before",
@@ -131,6 +139,7 @@ it("uses both the 20-segment and 120-second rolling context ceilings", () => {
   expect(context.recentSegments.map(({ id }) => id)).toEqual(
     Array.from({ length: 13 }, (_, index) => `segment-${index + 12}`),
   );
+  expect(context.mode).toBe("incremental");
 });
 
 it("caps a dense rolling context at the last 20 final segments", () => {
@@ -138,6 +147,7 @@ it("caps a dense rolling context at the last 20 final segments", () => {
     makeSegment(`segment-${index}`, index * 1_000),
   );
   const context = buildAnalysisContext({
+    mode: "incremental",
     domain: "general",
     domainMode: "auto",
     rollingSummary: "",
@@ -150,6 +160,37 @@ it("caps a dense rolling context at the last 20 final segments", () => {
   expect(context.recentSegments[0]?.id).toBe("segment-5");
 });
 
+it("does not let an analyzer mutate the global or next context domain pack", () => {
+  const original = [...DOMAIN_PACKS.enterprise_software.vocabulary];
+  const input = {
+    mode: "incremental" as const,
+    domain: "enterprise_software" as const,
+    domainMode: "auto" as const,
+    rollingSummary: "",
+    segments: [makeSegment("segment-1", 1_000)],
+    opportunities: [],
+    suppressedEvidenceIds: [],
+  };
+  const first = buildAnalysisContext(input);
+
+  try {
+    try {
+      (first.domainPack.vocabulary as string[]).push("污染");
+    } catch {
+      // A frozen clone may reject mutation, which is the preferred behavior.
+    }
+    const second = buildAnalysisContext(input);
+    expect(first.domainPack).not.toBe(DOMAIN_PACKS.enterprise_software);
+    expect(DOMAIN_PACKS.enterprise_software.vocabulary).toEqual(original);
+    expect(second.domainPack.vocabulary).toEqual(original);
+    expect(Object.isFrozen(first.domainPack)).toBe(true);
+    expect(Object.isFrozen(first.domainPack.vocabulary)).toBe(true);
+  } finally {
+    const vocabulary = DOMAIN_PACKS.enterprise_software.vocabulary as unknown as string[];
+    vocabulary.splice(original.length);
+  }
+});
+
 it("persists a final segment before analysis and updates auto domain and capped summary", async () => {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create(makeSession());
@@ -157,6 +198,7 @@ it("persists a final segment before analysis and updates auto domain and capped 
     analyze: vi.fn(async (context) => {
       expect(repositories.segments.listBySession("session-1")).toHaveLength(1);
       expect(context.recentSegments).toHaveLength(1);
+      expect(context.mode).toBe("incremental");
       return noopResult({
         detectedDomain: "enterprise_software",
         rollingSummary: "摘".repeat(900),
@@ -183,7 +225,9 @@ it("keeps a manually selected domain", async () => {
     makeSession("session-1", { domain: "equipment_procurement", domainMode: "manual" }),
   );
   const analyzer = new ReplayOpportunityAnalyzer({
-    "segment-1": noopResult({ detectedDomain: "enterprise_software" }),
+    "segment-1": replayEntry(
+      noopResult({ detectedDomain: "enterprise_software" }),
+    ),
   });
   const orchestrator = new SessionOrchestrator({
     repositories,
@@ -209,7 +253,7 @@ it("persists domain and summary but ignores suggestions until a customer is mapp
   });
   const orchestrator = new SessionOrchestrator({
     repositories,
-    analyzer: new ReplayOpportunityAnalyzer({ "segment-1": result }),
+    analyzer: new ReplayOpportunityAnalyzer({ "segment-1": replayEntry(result) }),
     now: () => "2026-07-13T01:00:00.000Z",
     idFactory: () => "must-not-be-called",
   });
@@ -240,10 +284,11 @@ it("applies multiple suggestions sequentially against freshly persisted state", 
     },
   ];
   const generated = ["opportunity-1", "event-create", "event-update"];
+  const saveTransition = vi.spyOn(repositories, "saveTransition");
   const orchestrator = new SessionOrchestrator({
     repositories,
     analyzer: new ReplayOpportunityAnalyzer({
-      "segment-1": noopResult({ suggestions }),
+      "segment-1": replayEntry(noopResult({ suggestions })),
     }),
     now: () => "2026-07-13T01:00:00.000Z",
     idFactory: () => generated.shift() ?? "unexpected",
@@ -261,6 +306,117 @@ it("applies multiple suggestions sequentially against freshly persisted state", 
     "event-create",
     "event-update",
   ]);
+  expect(saveTransition).toHaveBeenCalledOnce();
+});
+
+it("persists none of a suggestion batch when a later target is rejected", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  const ids = ["opportunity-1", "event-create"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: new ReplayOpportunityAnalyzer({
+      "segment-1": replayEntry(noopResult({
+        suggestions: [
+          createSuggestion({ title: "Must roll back" }, "segment-1"),
+          {
+            operation: "UPDATE",
+            targetOpportunityId: "missing-opportunity",
+            fields: { needSummary: "invalid target" },
+            evidence: { needSummary: ["segment-1"] },
+            confidence: "high",
+            reason: "target rejection probe",
+          },
+        ],
+      })),
+    }),
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+
+  await expect(
+    orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000)),
+  ).rejects.toThrow(/target_not_found/);
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
+  expect(repositories.events.listBySession("session-1")).toEqual([]);
+});
+
+it("persists none of a suggestion batch when a later generated ID is rejected", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  const ids = ["opportunity-1", "event-create", "event-create"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: new ReplayOpportunityAnalyzer({
+      "segment-1": replayEntry(noopResult({
+        suggestions: [
+          createSuggestion({ title: "Must roll back" }, "segment-1"),
+          {
+            operation: "UPDATE",
+            targetOpportunityId: "opportunity-1",
+            fields: { needSummary: "ID collision" },
+            evidence: { needSummary: ["segment-1"] },
+            confidence: "high",
+            reason: "ID rejection probe",
+          },
+        ],
+      })),
+    }),
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+
+  await expect(
+    orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000)),
+  ).rejects.toThrow(/id_collision/);
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
+  expect(repositories.events.listBySession("session-1")).toEqual([]);
+});
+
+it("continues after a policy rejection and commits a later valid suggestion", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  repositories.saveTransition("session-1", {
+    opportunities: [],
+    events: [],
+    rejected: [],
+    suppressedEvidenceSegmentIds: ["segment-suppressed"],
+  });
+  const saveTransition = vi.spyOn(repositories, "saveTransition");
+  const ids = ["opportunity-valid", "event-valid"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: new ReplayOpportunityAnalyzer({
+      "segment-1": replayEntry(noopResult({
+        suggestions: [
+          createSuggestion({ title: "Suppressed" }, "segment-suppressed"),
+          createSuggestion({ title: "Suppressed" }, "segment-suppressed"),
+          createSuggestion({ title: "Valid" }, "segment-1"),
+        ],
+      })),
+    }),
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+
+  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-1", 1_000));
+
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([
+    expect.objectContaining({
+      id: "opportunity-valid",
+      fields: expect.objectContaining({ title: "Valid" }),
+    }),
+  ]);
+  expect(repositories.events.listBySession("session-1").map(({ id }) => id)).toEqual([
+    "event-valid",
+  ]);
+  expect(saveTransition).toHaveBeenCalledOnce();
+  expect(saveTransition).toHaveBeenCalledWith(
+    "session-1",
+    expect.objectContaining({
+      rejected: [expect.objectContaining({ reason: "suppressed_evidence" })],
+    }),
+  );
 });
 
 it("reconciles with every final segment after a customer mapping is added", async () => {
@@ -278,6 +434,7 @@ it("reconciles with every final segment after a customer mapping is added", asyn
   }
   repositories.sessions.setSpeakerMap("session-1", { speaker: "customer" });
   const analyze = vi.fn(async (context: AnalysisContext) => {
+    expect(context.mode).toBe("reconcile");
     expect(context.recentSegments).toHaveLength(25);
     expect(context.recentSegments.every(({ role }) => role === "customer")).toBe(true);
     return noopResult();
@@ -302,7 +459,7 @@ it("passes suppression and existing event IDs into every transition", async () =
   const initial = new SessionOrchestrator({
     repositories,
     analyzer: new ReplayOpportunityAnalyzer({
-      "segment-original": noopResult({ suggestions: [create] }),
+      "segment-original": replayEntry(noopResult({ suggestions: [create] })),
     }),
     now: () => "2026-07-13T01:00:00.000Z",
     idFactory: () => firstIds.shift() ?? "unexpected-initial",
@@ -333,12 +490,16 @@ it("passes suppression and existing event IDs into every transition", async () =
   });
   const orchestrator = new SessionOrchestrator({
     repositories,
-    analyzer: new ReplayOpportunityAnalyzer({ "segment-next": results }),
+    analyzer: new ReplayOpportunityAnalyzer({
+      "segment-next": replayEntry(results),
+    }),
     now: () => "2026-07-13T02:00:00.000Z",
     idFactory: () => "event-existing",
   });
 
-  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-next", 2_000));
+  await expect(
+    orchestrator.acceptFinalSegment("session-1", makeSegment("segment-next", 2_000)),
+  ).rejects.toThrow(/id_collision/);
 
   expect(repositories.opportunities.listBySession("session-1")).toEqual([
     expect.objectContaining({
@@ -362,6 +523,7 @@ it("replay providers expose frozen transcript events and analysis results", asyn
   const analyzer = new ReplayOpportunityAnalyzer(fixture.analysisBySegmentId);
   const result = await analyzer.analyze(
     buildAnalysisContext({
+      mode: "incremental",
       domain: "general",
       domainMode: "auto",
       rollingSummary: "",
@@ -373,13 +535,136 @@ it("replay providers expose frozen transcript events and analysis results", asyn
 
   expect(events.some(({ type }) => type === "partial")).toBe(true);
   expect(events.filter(({ type }) => type === "final")).toHaveLength(fixture.segments.length);
-  expect(result).toEqual(fixture.analysisBySegmentId[fixture.segments[0]!.id]);
+  expect(result).toEqual(
+    fixture.analysisBySegmentId[fixture.segments[0]!.id]?.incremental,
+  );
+});
+
+it("selects explicit replay results by analysis mode and current state", async () => {
+  const catalog = {
+    "segment-1": {
+      incremental: noopResult({ rollingSummary: "incremental" }),
+      reconcile: {
+        empty: noopResult({ rollingSummary: "reconcile-empty" }),
+        populated: noopResult({ rollingSummary: "reconcile-populated" }),
+      },
+    },
+  };
+  const analyzer = new ReplayOpportunityAnalyzer(
+    catalog,
+  );
+  const base = {
+    domain: "general" as const,
+    domainMode: "auto" as const,
+    rollingSummary: "",
+    segments: [makeSegment("segment-1", 1_000)],
+    suppressedEvidenceIds: [],
+  };
+
+  await expect(
+    analyzer.analyze(buildAnalysisContext({ ...base, mode: "incremental", opportunities: [] })),
+  ).resolves.toEqual(catalog["segment-1"].incremental);
+  await expect(
+    analyzer.analyze(buildAnalysisContext({ ...base, mode: "reconcile", opportunities: [] })),
+  ).resolves.toEqual(catalog["segment-1"].reconcile.empty);
+  await expect(
+    analyzer.analyze(
+      buildAnalysisContext({
+        ...base,
+        mode: "reconcile",
+        opportunities: [{} as never],
+      }),
+    ),
+  ).resolves.toEqual(catalog["segment-1"].reconcile.populated);
+});
+
+it("creates from full history after speaker mapping and does not duplicate on repeated reconcile", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(
+    makeSession("session-1", { speakerMap: { buyer: "unknown" } }),
+  );
+  const create = createSuggestion({ title: "Recovered from history" }, "segment-1");
+  const catalog = {
+    "segment-1": {
+      incremental: noopResult({ suggestions: [create] }),
+      reconcile: {
+        empty: noopResult({ suggestions: [create] }),
+        populated: noopResult({
+          suggestions: [
+            {
+              operation: "NOOP",
+              targetOpportunityId: null,
+              fields: {},
+              evidence: {},
+              confidence: "high",
+              reason: "already reconciled",
+            },
+          ],
+        }),
+      },
+    },
+  };
+  const ids = ["opportunity-1", "event-create"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: new ReplayOpportunityAnalyzer(
+      catalog,
+    ),
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+
+  await orchestrator.acceptFinalSegment(
+    "session-1",
+    makeSegment("segment-1", 1_000, { speaker: "buyer", role: "unknown" }),
+  );
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
+
+  repositories.sessions.setSpeakerMap("session-1", { buyer: "customer" });
+  await orchestrator.reconcile("session-1");
+  await orchestrator.reconcile("session-1");
+
+  expect(repositories.opportunities.listBySession("session-1")).toHaveLength(1);
+  expect(repositories.events.listBySession("session-1")).toHaveLength(1);
+});
+
+it("uses the frozen runtime replay catalog for empty and populated reconciliation", async () => {
+  const orchestrator = createReplayOrchestrator("enterprise_budget_change");
+  orchestrator.repositories.sessions.create(
+    makeSession("session-1", { speakerMap: { customer: "unknown" } }),
+  );
+  for (const segment of goldenScenarios.enterpriseBudgetChange.segments) {
+    await orchestrator.acceptFinalSegment("session-1", segment);
+  }
+  expect(orchestrator.repositories.opportunities.listBySession("session-1")).toEqual([]);
+
+  orchestrator.repositories.sessions.setSpeakerMap("session-1", {
+    customer: "customer",
+  });
+  await orchestrator.reconcile("session-1");
+  await orchestrator.reconcile("session-1");
+
+  expect(orchestrator.repositories.opportunities.listBySession("session-1")).toEqual([
+    expect.objectContaining({
+      fields: expect.objectContaining({
+        budget: expect.objectContaining({ amountMin: 500000 }),
+      }),
+    }),
+  ]);
+  expect(orchestrator.repositories.events.listBySession("session-1")).toHaveLength(1);
+  expect(
+    Object.isFrozen(
+      goldenScenarios.enterpriseBudgetChange.analysisBySegmentId[
+        "enterprise-budget-50"
+      ]?.reconcile,
+    ),
+  ).toBe(true);
 });
 
 it("provider factory selects replay providers only in replay mode", () => {
   const providers = createProviders({
     aiMode: "replay",
-    replayFixture: goldenScenarios.enterpriseBudgetChange,
+    replayScenario: goldenScenarios.enterpriseBudgetChange,
   });
 
   expect(providers.stt).toBeInstanceOf(ReplaySttProvider);
@@ -428,9 +713,9 @@ it("keeps the final segment but no partial opportunity state when persistence re
   const first = new SessionOrchestrator({
     repositories,
     analyzer: new ReplayOpportunityAnalyzer({
-      "segment-other": noopResult({
+      "segment-other": replayEntry(noopResult({
         suggestions: [createSuggestion({ title: "Owned elsewhere" }, "segment-other")],
-      }),
+      })),
     }),
     now: () => "2026-07-13T01:00:00.000Z",
     idFactory: () => firstIds.shift() ?? "unexpected-first",
@@ -439,13 +724,21 @@ it("keeps the final segment but no partial opportunity state when persistence re
     "session-other",
     makeSegment("segment-other", 1_000, { sessionId: "session-other" }),
   );
-  const secondIds = ["shared-opportunity", "event-session-1"];
+  const secondIds = [
+    "valid-opportunity",
+    "event-valid",
+    "shared-opportunity",
+    "event-session-1",
+  ];
   const second = new SessionOrchestrator({
     repositories,
     analyzer: new ReplayOpportunityAnalyzer({
-      "segment-failing": noopResult({
-        suggestions: [createSuggestion({ title: "Must roll back" }, "segment-failing")],
-      }),
+      "segment-failing": replayEntry(noopResult({
+        suggestions: [
+          createSuggestion({ title: "Valid first" }, "segment-failing"),
+          createSuggestion({ title: "Ownership conflict" }, "segment-failing"),
+        ],
+      })),
     }),
     now: () => "2026-07-13T02:00:00.000Z",
     idFactory: () => secondIds.shift() ?? "unexpected-second",

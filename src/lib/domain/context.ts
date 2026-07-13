@@ -7,6 +7,7 @@ import type {
 } from "./types";
 
 export interface AnalysisContext {
+  mode: "incremental" | "reconcile";
   domainPack: DomainPack;
   domainMode: "auto" | "manual";
   recentSegments: TranscriptSegment[];
@@ -16,6 +17,7 @@ export interface AnalysisContext {
 }
 
 export interface BuildContextInput {
+  mode: AnalysisContext["mode"];
   domain: DomainId;
   domainMode: "auto" | "manual";
   rollingSummary: string;
@@ -45,9 +47,18 @@ function toAnalyzerSnapshot(opportunity: Opportunity): Opportunity {
   });
 }
 
+function deepFreeze<Value>(value: Value): Value {
+  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const child of Object.values(value)) deepFreeze(child);
+  }
+  return value;
+}
+
 export function buildAnalysisContext(input: BuildContextInput): AnalysisContext {
   return {
-    domainPack: DOMAIN_PACKS[input.domain],
+    mode: input.mode,
+    domainPack: deepFreeze(structuredClone(DOMAIN_PACKS[input.domain])) as DomainPack,
     domainMode: input.domainMode,
     recentSegments: structuredClone(
       input.includeAllSegments ? input.segments : rollingSegments(input.segments),
