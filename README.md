@@ -20,7 +20,7 @@ mkdir -p data
 pnpm db:migrate
 ```
 
-默认数据库是 `./data/crm-agent.db`。`pnpm db:migrate` 使用 `DATABASE_URL` 和 `MIGRATIONS_FOLDER`；应用首次初始化 runtime 时也会执行仓库内迁移。`.env` 已被 Git 忽略，不要把真实 API key 写入或提交到其他文件。
+默认数据库是 `./data/crm-agent.db`。`pnpm db:migrate` 由 Drizzle Kit CLI 通过 `drizzle.config.ts` 读取 `DATABASE_URL`；它不读取 `MIGRATIONS_FOLDER`。应用首次初始化 runtime 时也会自动迁移，此时才使用 `MIGRATIONS_FOLDER` 覆盖迁移目录，未设置则使用仓库的 `./drizzle`。`.env` 已被 Git 忽略，不要把真实 API key 写入或提交到其他文件。
 
 ## 环境变量
 
@@ -31,9 +31,9 @@ pnpm db:migrate
 | `OPPORTUNITY_MODEL` | `gpt-5-mini` | live 结构化商机提取模型。 |
 | `STT_MODEL` | `gpt-4o-transcribe-diarize` | live 文件导入的带说话人转写模型；与实时转写模型分开。 |
 | `REALTIME_TRANSCRIPTION_MODEL` | `gpt-4o-transcribe` | live WebRTC 会话的实时转写模型；实时角色仍由人工选择。 |
-| `REPLAY_SCENARIO` | `enterprise_budget_change` | replay 默认场景；必须是六个内置黄金场景之一。界面“黄金演示数据集”会通过公开导入链路依次载入企业软件和设备采购场景。 |
+| `REPLAY_SCENARIO` | `enterprise_budget_change` | replay 默认场景；接受任一内置 `REPLAY_CATALOG` ID。当前目录包含六个验收黄金场景和兼容场景 `sales_only_introduction`；界面“黄金演示数据集”按钮仍只通过公开导入链路载入企业软件和设备采购场景。 |
 | `DATABASE_URL` | `./data/crm-agent.db` | SQLite 文件路径。相对路径以当前工作目录为基准。 |
-| `MIGRATIONS_FOLDER` | 空 | 可选迁移目录；为空时使用仓库的 `./drizzle`。 |
+| `MIGRATIONS_FOLDER` | 空 | 仅用于应用 runtime 自动迁移的可选目录覆盖；Drizzle Kit CLI 不读取它。为空时 runtime 使用仓库的 `./drizzle`。 |
 
 Playwright 会自行设置 `E2E_LOOPBACK_ONLY`、`CRM_E2E_DATABASE_DIRECTORY` 和 `NODE_OPTIONS` 来隔离网络与数据库；日常启动不需要手工配置这些测试变量。
 

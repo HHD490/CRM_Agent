@@ -31,6 +31,8 @@
 | `DATABASE_URL=/tmp/crm-agent-task13-acceptance.db pnpm db:migrate` | **PASS** | 临时 SQLite 文件迁移成功；`real 0.43s` |
 | `pnpm db:generate` | **PASS** | 6 tables；`No schema changes, nothing to migrate`；`real 1.01s` |
 
+数据库 CLI 验证通过 `drizzle.config.ts` 使用 `DATABASE_URL`；`MIGRATIONS_FOLDER` 只覆盖应用 runtime 自动迁移目录，不属于 `pnpm db:migrate` 的 CLI 配置。
+
 Build 保留一个既有的 Turbopack NFT trace warning：本地音频路径的动态文件系统操作导致项目范围 trace。它没有使编译、类型检查或页面生成失败；本轮未把 warning 隐藏或写成 0 warning。
 
 ## 3. 离线 replay E2E 与降级路径
