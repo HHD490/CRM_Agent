@@ -1,4 +1,3 @@
-import { createTestDatabase } from "@/server/db/client";
 import { createRepositories } from "@/server/db/repositories";
 import { createProviders } from "@/server/services/provider-factory";
 import { SessionOrchestrator } from "@/server/services/session-orchestrator";
@@ -6,6 +5,7 @@ import {
   goldenScenarioFixtures,
   type GoldenScenarioId,
 } from "@/test/fixtures/golden-scenarios";
+import { createTestDatabase } from "@/test/support/test-database";
 
 export function createReplayOrchestrator(
   scenarioId: GoldenScenarioId,

@@ -7,7 +7,6 @@ import type {
   OpportunitySuggestion,
   TranscriptSegment,
 } from "@/lib/domain/types";
-import { createTestDatabase } from "@/server/db/client";
 import { createRepositories } from "@/server/db/repositories";
 import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
 import type { ReplayAnalysisVariants } from "@/server/providers/analyzer/replay-analyzer";
@@ -20,6 +19,7 @@ import { createProviders } from "@/server/services/provider-factory";
 import { SessionOrchestrator } from "@/server/services/session-orchestrator";
 import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
 import { createReplayOrchestrator } from "@/test/support/replay-orchestrator";
+import { createTestDatabase } from "@/test/support/test-database";
 
 function makeSession(
   id = "session-1",

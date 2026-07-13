@@ -7,7 +7,7 @@ import { expect, it } from "vitest";
 import type { TransitionResult } from "@/lib/domain/state-manager";
 import type { Opportunity, OpportunityEvent, TranscriptSegment } from "@/lib/domain/types";
 
-import { createTestDatabase } from "./client";
+import { createTestDatabase } from "@/test/support/test-database";
 import { createRepositories } from "./repositories";
 import { opportunities as opportunitiesTable } from "./schema";
 
