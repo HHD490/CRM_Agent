@@ -1,12 +1,19 @@
 import { z } from "zod";
 
 import type {
+  Opportunity,
   OpportunityEvent,
   OpportunityFieldKey,
   OpportunitySuggestion,
+  TranscriptSegment,
 } from "./types";
 
 const confidenceSchema = z.enum(["high", "medium", "low"]);
+const domainIdSchema = z.enum([
+  "general",
+  "enterprise_software",
+  "equipment_procurement",
+]);
 const opportunityOperationSchema = z.enum([
   "CREATE",
   "UPDATE",
@@ -81,6 +88,25 @@ const opportunityFieldsSchema = z
   .partial()
   .strict();
 
+const storedOpportunityFieldsSchema = z
+  .object({
+    title: z.string().nullable(),
+    customerCompany: z.string().nullable(),
+    contactPerson: z.string().nullable(),
+    needSummary: z.string().nullable(),
+    productsServices: z.array(z.string()).nullable(),
+    budget: budgetSchema.nullable(),
+    purchaseTiming: z.string().nullable(),
+    stage: opportunityStageSchema.nullable(),
+    purchaseIntent: confidenceSchema.nullable(),
+    decisionMakers: z.array(z.string()).nullable(),
+    nextActions: z.array(z.string()).nullable(),
+    owner: z.string().nullable(),
+    enterpriseSoftware: enterpriseSoftwareFieldsSchema.nullable(),
+    equipmentProcurement: equipmentProcurementFieldsSchema.nullable(),
+  })
+  .strict();
+
 const evidenceSchema = z
   .object({
     title: z.array(z.string().trim().min(1)),
@@ -112,6 +138,44 @@ const evidenceSchema = z
   .strict();
 
 const opportunityFieldKeySchema = evidenceSchema.keyof();
+const fieldConfidenceSchema = z
+  .object(
+    Object.fromEntries(
+      opportunityFieldKeySchema.options.map((key) => [key, confidenceSchema.nullable()]),
+    ) as Record<OpportunityFieldKey, z.ZodNullable<typeof confidenceSchema>>,
+  )
+  .strict();
+
+export const transcriptSegmentSchema: z.ZodType<TranscriptSegment> = z
+  .object({
+    id: z.string().trim().min(1),
+    sessionId: z.string().trim().min(1),
+    speaker: z.string().trim().min(1),
+    role: z.enum(["sales", "customer", "unknown"]),
+    startMs: z.number().nonnegative(),
+    endMs: z.number().nonnegative(),
+    text: z.string(),
+    isFinal: z.literal(true),
+    confidence: confidenceSchema.nullable(),
+  })
+  .strict()
+  .refine((segment) => segment.endMs >= segment.startMs, {
+    path: ["endMs"],
+    message: "endMs must not precede startMs",
+  });
+
+export const opportunitySchema: z.ZodType<Opportunity> = z
+  .object({
+    id: z.string().trim().min(1),
+    domain: domainIdSchema,
+    fields: storedOpportunityFieldsSchema,
+    fieldConfidence: fieldConfidenceSchema,
+    fieldLocks: z.partialRecord(opportunityFieldKeySchema, z.boolean()),
+    needsReviewFields: z.array(opportunityFieldKeySchema),
+    createdAt: z.string().trim().min(1),
+    updatedAt: z.string().trim().min(1),
+  })
+  .strict();
 const eventAuditShape = {
   id: z.string().trim().min(1),
   opportunityId: z.string().trim().min(1),

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 
 import { DOMAIN_PACKS } from "./domain-packs";
-import { opportunitySuggestionSchema } from "./schemas";
+import {
+  opportunitySchema,
+  opportunitySuggestionSchema,
+  transcriptSegmentSchema,
+} from "./schemas";
 
 describe("opportunitySuggestionSchema", () => {
   it("requires evidence for every changed field", () => {
@@ -243,6 +247,85 @@ describe("opportunitySuggestionSchema", () => {
 
     expect(extraSuggestionKey.success).toBe(false);
     expect(extraBudgetKey.success).toBe(false);
+  });
+});
+
+describe("stored domain schemas", () => {
+  it("strictly validates a stored transcript segment", () => {
+    const segment = transcriptSegmentSchema.parse({
+      id: "segment-1",
+      sessionId: "session-1",
+      speaker: "客户",
+      role: "customer",
+      startMs: 10,
+      endMs: 20,
+      text: "我们需要 CRM",
+      isFinal: true,
+      confidence: "high",
+    });
+
+    expect(segment.id).toBe("segment-1");
+    expect(
+      transcriptSegmentSchema.safeParse({ ...segment, unexpected: true }).success,
+    ).toBe(false);
+  });
+
+  it("strictly validates a stored opportunity snapshot", () => {
+    const opportunity = opportunitySchema.parse({
+      id: "opp-1",
+      domain: "general",
+      fields: {
+        title: "CRM 升级",
+        customerCompany: null,
+        contactPerson: null,
+        needSummary: null,
+        productsServices: null,
+        budget: null,
+        purchaseTiming: null,
+        stage: null,
+        purchaseIntent: null,
+        decisionMakers: null,
+        nextActions: null,
+        owner: null,
+        enterpriseSoftware: null,
+        equipmentProcurement: null,
+      },
+      fieldConfidence: {
+        title: "high",
+        customerCompany: null,
+        contactPerson: null,
+        needSummary: null,
+        productsServices: null,
+        budget: null,
+        purchaseTiming: null,
+        stage: null,
+        purchaseIntent: null,
+        decisionMakers: null,
+        nextActions: null,
+        owner: null,
+        "enterpriseSoftware.deploymentMode": null,
+        "enterpriseSoftware.userCount": null,
+        "enterpriseSoftware.subscriptionTerm": null,
+        "enterpriseSoftware.integrations": null,
+        "enterpriseSoftware.migration": null,
+        "enterpriseSoftware.pocRequirement": null,
+        "equipmentProcurement.model": null,
+        "equipmentProcurement.specification": null,
+        "equipmentProcurement.quantity": null,
+        "equipmentProcurement.delivery": null,
+        "equipmentProcurement.installation": null,
+        "equipmentProcurement.warranty": null,
+      },
+      fieldLocks: {},
+      needsReviewFields: [],
+      createdAt: "2026-07-13T00:00:00.000Z",
+      updatedAt: "2026-07-13T00:00:00.000Z",
+    });
+
+    expect(opportunity.id).toBe("opp-1");
+    expect(
+      opportunitySchema.safeParse({ ...opportunity, unexpected: true }).success,
+    ).toBe(false);
   });
 });
 
