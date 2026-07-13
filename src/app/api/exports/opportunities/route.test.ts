@@ -5,6 +5,7 @@ import { createRepositories } from "@/server/db/repositories";
 import { createRuntime, withRuntime } from "@/server/services/runtime";
 import { createTestDatabase } from "@/test/support/test-database";
 
+import { POST as splitOpportunity } from "../../opportunities/[opportunityId]/split/route";
 import { GET } from "./route";
 
 const now = "2026-07-13T10:00:00.000Z";
@@ -55,7 +56,11 @@ function opportunity(fieldOverrides: Partial<Opportunity["fields"]> = {}): Oppor
   };
 }
 
-function seededRuntime(fieldOverrides: Partial<Opportunity["fields"]> = {}, segmentText = "预算是 50 万") {
+function seededRuntime(
+  fieldOverrides: Partial<Opportunity["fields"]> = {},
+  segmentText = "预算是 50 万",
+  ids: string[] = [],
+) {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create({
     id: "session-export", sourceType: "replay", title: "黄金演示", domain: "enterprise_software",
@@ -75,7 +80,10 @@ function seededRuntime(fieldOverrides: Partial<Opportunity["fields"]> = {}, segm
     }],
     rejected: [], suppressedEvidenceSegmentIds: [],
   });
-  return createRuntime({ repositories, analyzer: { analyze: vi.fn() }, now: () => now, idFactory: crypto.randomUUID });
+  return createRuntime({
+    repositories, analyzer: { analyze: vi.fn() }, now: () => now,
+    idFactory: () => ids.shift() ?? crypto.randomUUID(),
+  });
 }
 
 describe("opportunity export", () => {
@@ -129,6 +137,47 @@ describe("opportunity export", () => {
     expect(csv).toContain("'-danger;safe");
     expect(csv).toContain("'\r=NOW()");
     expect(csv).toContain("' @evidence()");
+  });
+
+  it("exports only current direct field evidence after a field and evidence split", async () => {
+    const runtime = seededRuntime({}, "预算是 50 万", ["opp-export-split", "event-export-split"]);
+    runtime.repositories.saveTransition("session-export", {
+      opportunities: runtime.repositories.opportunities.listBySession("session-export"),
+      events: [
+        {
+          id: "field-export-budget", opportunityId: "opp-export", type: "field_updated", field: "budget",
+          evidenceSegmentIds: ["segment-budget"], actor: "ai", confidence: "high", timestamp: now,
+        },
+        {
+          id: "field-export-need", opportunityId: "opp-export", type: "field_updated", field: "needSummary",
+          evidenceSegmentIds: ["segment-budget"], actor: "ai", confidence: "high", timestamp: now,
+        },
+      ],
+      rejected: [], suppressedEvidenceSegmentIds: [],
+    });
+    const splitResponse = await withRuntime(runtime, () => splitOpportunity(
+      new Request("http://test/api/opportunities/opp-export/split", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          title: "独立预算项目", fields: ["budget"], evidenceSegmentIds: ["segment-budget"],
+        }),
+      }),
+      { params: Promise.resolve({ opportunityId: "opp-export" }) },
+    ));
+    expect(splitResponse.status).toBe(200);
+
+    const response = await withRuntime(runtime, () =>
+      GET(new Request("http://test/api/exports/opportunities?format=json")));
+    const body = await response.json();
+    const retained = body.find((item: { id: string }) => item.id === "opp-export");
+    const created = body.find((item: { id: string }) => item.id === "opp-export-split");
+    expect(created.evidence.byField.budget.map((segment: { id: string }) => segment.id)).toEqual([
+      "segment-budget",
+    ]);
+    expect(created.evidence.byField.needSummary).toBeUndefined();
+    expect(retained.evidence.byField.budget).toBeUndefined();
+    expect(retained.evidence.byField.needSummary).toBeUndefined();
   });
 
   it("returns an empty export and rejects unknown formats with the common error shape", async () => {

@@ -146,8 +146,52 @@ describe.sequential("opportunity correction routes", () => {
     });
   });
 
+  it("transfers both sources' current direct evidence through merge so the merged result can be split again", async () => {
+    const { runtime } = seed([
+      "opp-merged-chain", "event-merge-chain", "opp-split-chain", "event-split-chain",
+    ]);
+    const mergedResponse = await withRuntime(runtime, () => mergeOpportunity(
+      request("/api/opportunities/opp-a/merge", { sourceOpportunityId: "opp-b" }),
+      params("opp-a"),
+    ));
+    expect(mergedResponse.status).toBe(200);
+    const mergedBody = await mergedResponse.json();
+    expect(mergedBody.opportunity.evidence.direct.map((segment: { id: string }) => segment.id)).toEqual([
+      "seg-a", "seg-b",
+    ]);
+
+    const splitResponse = await withRuntime(runtime, () => splitOpportunityRoute(
+      request("/api/opportunities/opp-merged-chain/split", {
+        title: "重新拆出的 CRM 项目",
+        fields: ["budget"],
+        evidenceSegmentIds: ["seg-a"],
+      }),
+      params("opp-merged-chain"),
+    ));
+    expect(splitResponse.status).toBe(200);
+    const splitBody = await splitResponse.json();
+    const retained = splitBody.opportunities.find((item: { id: string }) => item.id === "opp-merged-chain");
+    const created = splitBody.opportunities.find((item: { id: string }) => item.id === "opp-split-chain");
+    expect(retained.evidence.direct.map((segment: { id: string }) => segment.id)).toEqual(["seg-b"]);
+    expect(created.evidence.direct.map((segment: { id: string }) => segment.id)).toEqual(["seg-a"]);
+  });
+
   it("splits selected canonical fields with selected same-session evidence and rejects empty, cross-session, or stale input", async () => {
     const { repositories, runtime } = seed(["opp-split", "event-split"]);
+    repositories.saveTransition("session-a", {
+      opportunities: repositories.opportunities.listBySession("session-a"),
+      events: [
+        {
+          id: "field-budget-a", opportunityId: "opp-a", type: "field_updated", field: "budget",
+          evidenceSegmentIds: ["seg-a"], actor: "ai", confidence: "high", timestamp: now,
+        },
+        {
+          id: "field-need-a", opportunityId: "opp-a", type: "field_updated", field: "needSummary",
+          evidenceSegmentIds: ["seg-a"], actor: "ai", confidence: "high", timestamp: now,
+        },
+      ],
+      rejected: [], suppressedEvidenceSegmentIds: [],
+    });
     const response = await withRuntime(runtime, () => splitOpportunityRoute(
       request("/api/opportunities/opp-a/split", {
         title: "独立 CRM 许可项目",
@@ -162,7 +206,7 @@ describe.sequential("opportunity correction routes", () => {
       expect.objectContaining({ id: "opp-a" }),
       expect.objectContaining({ id: "opp-split", fields: expect.objectContaining({ title: "独立 CRM 许可项目", productsServices: ["CRM"] }) }),
     ]));
-    expect(repositories.events.listByOpportunity("opp-a").at(-1)).toMatchObject({
+    expect(repositories.events.listByOpportunity("opp-a").find(({ type }) => type === "opportunity_split")).toMatchObject({
       type: "opportunity_split",
       evidenceSegmentIds: [],
       newValue: expect.objectContaining({
@@ -175,6 +219,10 @@ describe.sequential("opportunity correction routes", () => {
     expect(createdProjection.evidence.inherited).toEqual([]);
     expect(retainedProjection.evidence.direct).toEqual([]);
     expect(retainedProjection.evidence.inherited.map((segment: { id: string }) => segment.id)).toEqual(["seg-a"]);
+    expect(createdProjection.evidence.byField.budget.map((segment: { id: string }) => segment.id)).toEqual(["seg-a"]);
+    expect(createdProjection.evidence.byField.needSummary).toBeUndefined();
+    expect(retainedProjection.evidence.byField.budget).toBeUndefined();
+    expect(retainedProjection.evidence.byField.needSummary).toBeUndefined();
 
     for (const [bodyValue, status, code] of [
       [{ title: "空字段", fields: [], evidenceSegmentIds: ["seg-a"] }, 400, "validation_error"],

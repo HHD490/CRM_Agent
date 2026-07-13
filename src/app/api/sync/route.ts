@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { OpportunityEvent } from "@/lib/domain/types";
+import type { SyncRecord } from "@/server/db/repositories";
 import { ApiRouteError, findOpportunityOwner, handleApi, parseJson } from "@/server/services/api";
 import { getRuntime } from "@/server/services/runtime";
 
@@ -20,12 +21,7 @@ function stableExternalId(opportunityId: string): string {
   return `CRM-OPP-${String(Math.abs(hash) % 100_000).padStart(5, "0")}`;
 }
 
-function responseRecord(record: {
-  status: string;
-  externalId: string | null;
-  error: string | null;
-  syncedAt: string;
-}) {
+function responseRecord(record: Pick<SyncRecord, "status" | "externalId" | "error" | "syncedAt">) {
   return {
     label: "模拟 CRM 同步",
     status: record.status,
@@ -33,6 +29,42 @@ function responseRecord(record: {
     error: record.error,
     syncedAt: record.syncedAt,
   };
+}
+
+function auditRecord(record: SyncRecord) {
+  return {
+    recordId: record.id,
+    opportunityId: record.opportunityId,
+    target: record.target,
+    ...responseRecord(record),
+  };
+}
+
+function auditValue(event: OpportunityEvent): Record<string, unknown> | null {
+  return event.type === "sync_status_changed"
+    && event.newValue !== null
+    && typeof event.newValue === "object"
+    && !Array.isArray(event.newValue)
+    ? event.newValue as Record<string, unknown>
+    : null;
+}
+
+function isRelevantAudit(event: OpportunityEvent, record: SyncRecord): boolean {
+  const value = auditValue(event);
+  if (!value) return false;
+  if (value.recordId !== undefined && value.recordId !== record.id) return false;
+  if (value.opportunityId !== undefined && value.opportunityId !== record.opportunityId) return false;
+  const target = value.target ?? value.label;
+  return target === undefined || target === record.target;
+}
+
+function auditMatchesRecord(event: OpportunityEvent, record: SyncRecord): boolean {
+  const value = auditValue(event);
+  return isRelevantAudit(event, record)
+    && value?.status === record.status
+    && value.externalId === record.externalId
+    && value.error === record.error
+    && value.syncedAt === record.syncedAt;
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -43,14 +75,17 @@ export async function POST(request: Request): Promise<Response> {
     if (!sessionId) throw new ApiRouteError(404, "not_found", `Opportunity not found: ${input.opportunityId}`);
     const recordId = `mock-crm:${input.opportunityId}`;
     const existing = app.repositories.sync.get(recordId);
-    const existingAudit = app.repositories.events.listByOpportunity(input.opportunityId).some(
-      (event) => event.type === "sync_status_changed"
-        && event.newValue !== null
-        && typeof event.newValue === "object"
-        && (event.newValue as { status?: unknown }).status === existing?.status
-        && (event.newValue as { externalId?: unknown }).externalId === existing?.externalId,
-    );
-    if (!input.simulateFailure && existing?.status === "synced" && existingAudit) {
+    const latestRelevantAudit = existing
+      ? app.repositories.events.listByOpportunity(input.opportunityId)
+          .filter((event) => isRelevantAudit(event, existing))
+          .at(-1)
+      : undefined;
+    if (
+      !input.simulateFailure
+      && existing?.status === "synced"
+      && latestRelevantAudit
+      && auditMatchesRecord(latestRelevantAudit, existing)
+    ) {
       return Response.json(responseRecord(existing));
     }
 
@@ -74,8 +109,8 @@ export async function POST(request: Request): Promise<Response> {
       actor: "system",
       confidence: null,
       timestamp: record.syncedAt,
-      oldValue: existing ? responseRecord(existing) : null,
-      newValue: responseRecord(record),
+      oldValue: existing ? auditRecord(existing) : null,
+      newValue: auditRecord(record),
     };
     app.repositories.saveSyncTransition(sessionId, record, {
       opportunities: app.repositories.opportunities.listBySession(sessionId),

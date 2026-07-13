@@ -2,10 +2,13 @@ import type {
   OpportunityEvent,
   OpportunityFieldKey,
 } from "@/lib/domain/types";
+import { opportunityFieldKeySchema } from "@/lib/domain/schemas";
+import { isPopulatedFieldValue } from "@/lib/domain/field-values";
 import type {
   OpportunityEvidenceSnippet,
   OpportunityLibraryItem,
 } from "@/features/opportunities/types";
+import { opportunityFieldValue } from "@/server/services/opportunity-corrections";
 import type { AppRuntime } from "@/server/services/runtime";
 
 function stringArray(value: unknown): string[] {
@@ -29,6 +32,55 @@ function splitEvidenceAssignments(event: OpportunityEvent): Record<string, strin
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
   return Object.fromEntries(
     Object.entries(value).map(([opportunityId, segmentIds]) => [opportunityId, stringArray(segmentIds)]),
+  );
+}
+
+function fieldArray(value: unknown): OpportunityFieldKey[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const parsed = opportunityFieldKeySchema.safeParse(item);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+function fieldEvidenceRecord(value: unknown): Partial<Record<OpportunityFieldKey, string[]>> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const result: Partial<Record<OpportunityFieldKey, string[]>> = {};
+  for (const [field, segmentIds] of Object.entries(value)) {
+    const parsed = opportunityFieldKeySchema.safeParse(field);
+    if (parsed.success) result[parsed.data] = stringArray(segmentIds);
+  }
+  return result;
+}
+
+function fieldEvidenceAssignments(
+  event: OpportunityEvent,
+): Record<string, Partial<Record<OpportunityFieldKey, string[]>>> {
+  if (!event.newValue || typeof event.newValue !== "object" || Array.isArray(event.newValue)) return {};
+  const value = event.newValue as {
+    fieldEvidenceAssignments?: unknown;
+    fieldAllocations?: unknown;
+  };
+  const explicit = value.fieldEvidenceAssignments;
+  if (explicit && typeof explicit === "object" && !Array.isArray(explicit)) {
+    return Object.fromEntries(
+      Object.entries(explicit).map(([opportunityId, fields]) => [
+        opportunityId, fieldEvidenceRecord(fields),
+      ]),
+    );
+  }
+  if (event.type !== "opportunity_split" || !value.fieldAllocations
+    || typeof value.fieldAllocations !== "object" || Array.isArray(value.fieldAllocations)) {
+    return {};
+  }
+  const evidenceAssignments = splitEvidenceAssignments(event);
+  return Object.fromEntries(
+    Object.entries(value.fieldAllocations).map(([opportunityId, fields]) => [
+      opportunityId,
+      Object.fromEntries(
+        fieldArray(fields).map((field) => [field, evidenceAssignments[opportunityId] ?? []]),
+      ),
+    ]),
   );
 }
 
@@ -105,18 +157,30 @@ export function buildOpportunityLibraryItems(runtime: AppRuntime): OpportunityLi
       for (const id of assignedAwayIds) directIds.delete(id);
       const direct = all.filter(({ id }) => directIds.has(id));
       const inherited = all.filter(({ id }) => !directIds.has(id));
-      const byField: Partial<Record<OpportunityFieldKey, OpportunityEvidenceSnippet[]>> = {};
+      const evidenceIdsByField = new Map<OpportunityFieldKey, string[]>();
       for (const event of history) {
-        if (!("field" in event) || !event.field || event.evidenceSegmentIds.length === 0) continue;
-        const current = byField[event.field] ?? [];
-        const known = new Set(current.map(({ id }) => id));
-        byField[event.field] = [
-          ...current,
-          ...event.evidenceSegmentIds.flatMap((id) => {
+        if (
+          event.opportunityId === opportunity.id
+          && (event.type === "field_updated" || event.type === "manual_edit")
+        ) {
+          evidenceIdsByField.set(event.field, event.evidenceSegmentIds);
+        }
+        for (const [field, segmentIds] of Object.entries(
+          fieldEvidenceAssignments(event)[opportunity.id] ?? {},
+        )) {
+          evidenceIdsByField.set(field as OpportunityFieldKey, segmentIds ?? []);
+        }
+      }
+      const byField: Partial<Record<OpportunityFieldKey, OpportunityEvidenceSnippet[]>> = {};
+      for (const [field, segmentIds] of evidenceIdsByField) {
+        if (!isPopulatedFieldValue(opportunityFieldValue(opportunity, field))) continue;
+        const snippets = unique(segmentIds)
+          .filter((id) => directIds.has(id))
+          .flatMap((id) => {
             const segment = segmentById.get(id);
-            return segment && !known.has(id) ? [segment] : [];
-          }),
-        ];
+            return segment ? [segment] : [];
+          });
+        if (snippets.length > 0) byField[field] = snippets;
       }
 
       return {

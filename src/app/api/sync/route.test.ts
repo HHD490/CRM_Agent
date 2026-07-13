@@ -120,6 +120,33 @@ describe.sequential("simulated CRM sync route", () => {
     ]));
   });
 
+  it("repairs the current record when only an older success audit has the same external ID", async () => {
+    const runtime = seededRuntime(["old-success-event", "repair-current-event"]);
+    const first = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(first.status).toBe(200);
+    const prior = runtime.repositories.sync.get("mock-crm:opp-sync")!;
+    const currentSyncedAt = "2026-07-13T11:00:00.000Z";
+    runtime.repositories.sync.upsert({ ...prior, syncedAt: currentSyncedAt });
+
+    const repaired = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(repaired.status).toBe(200);
+    const syncEvents = runtime.repositories.events.listByOpportunity("opp-sync")
+      .filter(({ type }) => type === "sync_status_changed");
+    expect(syncEvents).toHaveLength(2);
+    expect(syncEvents.at(-1)).toMatchObject({
+      id: "repair-current-event",
+      newValue: {
+        recordId: "mock-crm:opp-sync",
+        opportunityId: "opp-sync",
+        target: "模拟 CRM 同步",
+        status: "synced",
+        externalId: prior.externalId,
+        error: null,
+        syncedAt: currentSyncedAt,
+      },
+    });
+  });
+
   it("rejects missing or stale opportunity IDs with the common API shape", async () => {
     const runtime = seededRuntime();
     for (const [body, status, code] of [

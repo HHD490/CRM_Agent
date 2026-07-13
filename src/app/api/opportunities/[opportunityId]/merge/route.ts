@@ -32,6 +32,12 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     const target = opportunities.find(({ id }) => id === opportunityId);
     const source = opportunities.find(({ id }) => id === sourceOpportunityId);
     if (!target || !source) throw new ApiRouteError(404, "not_found", "Opportunity is no longer active");
+    const targetProjection = findOpportunityLibraryItem(app, opportunityId);
+    const sourceProjection = findOpportunityLibraryItem(app, sourceOpportunityId);
+    const directEvidenceSegmentIds = [...new Set([
+      ...(targetProjection?.evidence.direct.map(({ id }) => id) ?? []),
+      ...(sourceProjection?.evidence.direct.map(({ id }) => id) ?? []),
+    ])];
     const now = app.now();
     const mergedId = app.idFactory();
     const transition = mergeOpportunities({
@@ -46,7 +52,14 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
     if (transition.rejected.length > 0) {
       throw new ApiRouteError(409, "opportunity_conflict", transition.rejected[0]?.reason ?? "Merge rejected");
     }
-    app.repositories.saveTransition(targetSessionId, transition);
+    const evidencedTransition = {
+      ...transition,
+      events: transition.events.map((event) =>
+        event.type === "opportunities_merged"
+          ? { ...event, evidenceSegmentIds: directEvidenceSegmentIds }
+          : event),
+    };
+    app.repositories.saveTransition(targetSessionId, evidencedTransition);
     const opportunity = findOpportunityLibraryItem(app, mergedId);
     if (!opportunity) throw new ApiRouteError(404, "not_found", `Opportunity not found: ${mergedId}`);
     return Response.json({ opportunity });

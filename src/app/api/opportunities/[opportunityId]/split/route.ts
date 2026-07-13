@@ -83,6 +83,11 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
                   [opportunityId]: [],
                   [newOpportunityId]: input.evidenceSegmentIds,
                 },
+                fieldEvidenceAssignments: {
+                  [newOpportunityId]: Object.fromEntries(
+                    input.fields.map((field) => [field, input.evidenceSegmentIds]),
+                  ),
+                },
               },
             }
           : event),
