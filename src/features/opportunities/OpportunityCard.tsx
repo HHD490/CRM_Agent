@@ -109,7 +109,7 @@ export function OpportunityCard({
     const latest = ownEvents.findLast((event) => eventField(event) === field);
     return latest?.evidenceSegmentIds.length
       ? latest.evidenceSegmentIds
-      : (created?.evidenceSegmentIds ?? []);
+      : (created?.fieldEvidence?.[field] ?? []);
   }
 
   function changeFor(field: OpportunityFieldKey): OpportunityEvent | undefined {
@@ -136,7 +136,20 @@ export function OpportunityCard({
             {created?.actor === "ai" ? <span className="state-label">AI 新建</span> : null}
             {opportunity.possibleDuplicate ? <span className="duplicate-label">可能重复</span> : null}
           </div>
-          <h3 id={`opportunity-${opportunity.id}`}>{fields.title ?? "未命名商机"}</h3>
+          <h3 id={`opportunity-${opportunity.id}`}>
+            {evidenceFor("title").some((id) => transcriptById.has(id)) ? (
+              <button
+                className="evidence-link"
+                type="button"
+                aria-label={`商机名称 ${fields.title ?? "未命名商机"}`}
+                onClick={() => onEvidence(
+                  evidenceFor("title").filter((id) => transcriptById.has(id)),
+                )}
+              >
+                {fields.title ?? "未命名商机"}
+              </button>
+            ) : fields.title ?? "未命名商机"}
+          </h3>
         </div>
         <span className="opportunity-domain">
           {opportunity.domain === "enterprise_software"

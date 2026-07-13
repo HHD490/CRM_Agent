@@ -208,6 +208,69 @@ describe("Workbench", () => {
     );
   });
 
+  it("navigates creation fields only to their explicit per-field evidence", () => {
+    const projection = budgetChangeProjection({
+      transcript: [
+        ...budgetChangeProjection().transcript,
+        {
+          id: "segment-title",
+          sessionId: "session-1",
+          speaker: "speaker_1",
+          role: "customer",
+          startMs: 10_000,
+          endMs: 15_000,
+          text: "这是华东 CRM 升级项目。",
+          isFinal: true,
+          confidence: "high",
+          analysisStatus: "completed",
+        },
+        {
+          id: "segment-customer",
+          sessionId: "session-1",
+          speaker: "speaker_1",
+          role: "customer",
+          startMs: 20_000,
+          endMs: 25_000,
+          text: "客户是示例科技。",
+          isFinal: true,
+          confidence: "high",
+          analysisStatus: "completed",
+        },
+      ],
+      events: [{
+        id: "event-created",
+        type: "opportunity_created",
+        opportunityId: "opportunity-1",
+        evidenceSegmentIds: ["segment-title", "segment-customer", "segment-budget"],
+        fieldEvidence: {
+          title: ["segment-title"],
+          customerCompany: ["segment-customer"],
+          budget: ["segment-budget"],
+        },
+        actor: "ai",
+        confidence: "high",
+        timestamp: "2026-07-13T01:01:00.000Z",
+      }],
+    });
+    render(<Workbench initialProjection={projection} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "商机名称 华东 CRM 升级项目" }));
+    expect(screen.getByText("这是华东 CRM 升级项目。")).toHaveAttribute("data-highlighted", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "客户 示例科技" }));
+    expect(screen.getByText("客户是示例科技。")).toHaveAttribute("data-highlighted", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "预算 50 万" }));
+    expect(screen.getByText("原预算按 30 万，现在调整到 50 万")).toHaveAttribute("data-highlighted", "true");
+  });
+
+  it("does not assign a legacy creation evidence union to every field", () => {
+    render(<Workbench initialProjection={budgetChangeProjection()} />);
+
+    expect(screen.queryByRole("button", { name: "客户 示例科技" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "预算 50 万" })).toBeVisible();
+  });
+
   it("labels replay and disconnected states without hiding retained results", () => {
     render(
       <Workbench

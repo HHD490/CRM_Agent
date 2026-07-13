@@ -148,6 +148,11 @@ function createEvent(input: {
     opportunityId: input.opportunity.id,
     type: "opportunity_created",
     evidenceSegmentIds: input.evidenceSegmentIds,
+    fieldEvidence: Object.fromEntries(
+      Object.entries(input.opportunity.fieldConfidence)
+        .filter(([, confidence]) => confidence !== null)
+        .map(([field]) => [field, input.evidenceSegmentIds]),
+    ),
     actor: "ai",
     confidence: input.confidence ?? "high",
     timestamp: now,

@@ -393,6 +393,7 @@ function createFromSuggestion(
     auditEvent(input, opportunityId, suggestion.confidence, {
       type: "opportunity_created",
       evidenceSegmentIds,
+      fieldEvidence: deepClone(suggestion.evidence),
       newValue: fields,
     }),
   ];
@@ -801,7 +802,13 @@ function undoAiCreateWithUniqueIds(
     ]);
   }
 
-  const suppressedEvidenceSegmentIds = unique(creation.evidenceSegmentIds);
+  const suppressedEvidenceSegmentIds = unique(
+    input.eventHistory
+      .filter(
+        (event) => event.opportunityId === input.opportunityId && event.actor === "ai",
+      )
+      .flatMap(({ evidenceSegmentIds }) => evidenceSegmentIds),
+  );
   return {
     opportunities: input.opportunities.filter(
       ({ id }) => id !== input.opportunityId,

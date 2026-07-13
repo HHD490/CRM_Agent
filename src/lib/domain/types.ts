@@ -151,6 +151,7 @@ interface OpportunityEventAudit {
   actor: "ai" | "user" | "system";
   confidence: Confidence | null;
   timestamp: string;
+  fieldEvidence?: Partial<Record<OpportunityFieldKey, string[]>>;
   oldValue?: unknown;
   newValue?: unknown;
 }

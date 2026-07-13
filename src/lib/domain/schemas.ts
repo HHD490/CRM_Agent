@@ -35,16 +35,21 @@ const opportunityStageSchema = z.enum([
 const budgetSchema = z
   .object({
     raw: z.string(),
-    amountMin: z.number().nullable(),
-    amountMax: z.number().nullable(),
+    amountMin: z.number().nonnegative().nullable(),
+    amountMax: z.number().nonnegative().nullable(),
     currency: z.string().nullable(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ amountMin, amountMax }) =>
+      amountMin === null || amountMax === null || amountMin <= amountMax,
+    { path: ["amountMax"], message: "amountMax must be greater than or equal to amountMin" },
+  );
 
 const enterpriseSoftwareFieldsSchema = z
   .object({
     deploymentMode: z.string().nullable(),
-    userCount: z.number().nullable(),
+    userCount: z.number().nonnegative().nullable(),
     subscriptionTerm: z.string().nullable(),
     integrations: z.array(z.string()).nullable(),
     migration: z.string().nullable(),
@@ -58,7 +63,7 @@ const equipmentProcurementFieldsSchema = z
   .object({
     model: z.string().nullable(),
     specification: z.string().nullable(),
-    quantity: z.number().nullable(),
+    quantity: z.number().nonnegative().nullable(),
     delivery: z.string().nullable(),
     installation: z.string().nullable(),
     warranty: z.string().nullable(),
@@ -205,6 +210,7 @@ const fieldLevelOpportunityEventSchema = z
 const opportunityLevelEventSchema = z
   .object({
     ...eventAuditShape,
+    fieldEvidence: evidenceSchema.optional(),
     type: z.enum([
       "opportunity_created",
       "duplicate_flagged",

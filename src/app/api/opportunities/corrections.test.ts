@@ -4,6 +4,7 @@ import { applySuggestion } from "@/lib/domain/state-manager";
 import type { Opportunity, TranscriptSegment } from "@/lib/domain/types";
 import { createRepositories } from "@/server/db/repositories";
 import { createRuntime, withRuntime } from "@/server/services/runtime";
+import { buildOpportunityLibraryItems } from "@/server/services/opportunity-library";
 import { createTestDatabase } from "@/test/support/test-database";
 
 import { POST as mergeOpportunity } from "./[opportunityId]/merge/route";
@@ -87,7 +88,7 @@ function seed(ids: string[] = []) {
   repositories.saveTransition("session-a", {
     opportunities: [opportunity("opp-a", "CRM 项目"), opportunity("opp-b", "迁移项目")],
     events: [
-      { id: "create-a", opportunityId: "opp-a", type: "opportunity_created", evidenceSegmentIds: ["seg-a"], actor: "ai", confidence: "high", timestamp: now },
+      { id: "create-a", opportunityId: "opp-a", type: "opportunity_created", evidenceSegmentIds: ["seg-a"], fieldEvidence: { title: ["seg-a"] }, actor: "ai", confidence: "high", timestamp: now },
       { id: "create-b", opportunityId: "opp-b", type: "opportunity_created", evidenceSegmentIds: ["seg-b"], actor: "ai", confidence: "high", timestamp: now },
     ],
     rejected: [], suppressedEvidenceSegmentIds: [],
@@ -107,6 +108,15 @@ function seed(ids: string[] = []) {
 }
 
 describe.sequential("opportunity correction routes", () => {
+  it("uses only explicit creation field evidence in library byField", () => {
+    const { runtime } = seed();
+    const item = buildOpportunityLibraryItems(runtime).find(({ id }) => id === "opp-a");
+
+    expect(item?.evidence.byField.title?.map(({ id }) => id)).toEqual(["seg-a"]);
+    expect(item?.evidence.byField.budget).toBeUndefined();
+    expect(item?.evidence.byField.needSummary).toBeUndefined();
+  });
+
   it("merges only same-session active IDs and exposes both histories and evidence through the merged projection", async () => {
     const { repositories, runtime } = seed(["opp-merged", "event-merge"]);
     const response = await withRuntime(runtime, () => mergeOpportunity(
@@ -296,5 +306,25 @@ describe.sequential("opportunity correction routes", () => {
     });
     expect(ai.rejected).toEqual([{ field: "budget", reason: "manual_lock", evidenceSegmentIds: ["seg-a"] }]);
     expect(ai.opportunities[0]?.fields.budget?.raw).toBe("60 万");
+  });
+
+  it.each([
+    { enterpriseSoftware: { userCount: -1 } },
+    { equipmentProcurement: { quantity: -1 } },
+    { budget: { raw: "-1", amountMin: -1, amountMax: null, currency: "CNY" } },
+    { budget: { raw: "20-10", amountMin: 20, amountMax: 10, currency: "CNY" } },
+  ])("rejects invalid manual numeric edits: %#", async (body) => {
+    const { runtime } = seed();
+    const response = await withRuntime(runtime, () => patchOpportunity(
+      new Request("http://test/api/opportunities/opp-a", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      params("opp-a"),
+    ));
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ error: { code: "validation_error" } });
   });
 });

@@ -8,6 +8,21 @@ import {
 } from "./schemas";
 
 describe("opportunitySuggestionSchema", () => {
+  it.each([
+    { fields: { enterpriseSoftware: { userCount: -1 } }, evidence: { "enterpriseSoftware.userCount": ["seg"] } },
+    { fields: { equipmentProcurement: { quantity: -1 } }, evidence: { "equipmentProcurement.quantity": ["seg"] } },
+    { fields: { budget: { raw: "-1", amountMin: -1, amountMax: null, currency: "CNY" } }, evidence: { budget: ["seg"] } },
+    { fields: { budget: { raw: "20-10", amountMin: 20, amountMax: 10, currency: "CNY" } }, evidence: { budget: ["seg"] } },
+  ])("rejects invalid numeric opportunity values: %#", ({ fields, evidence }) => {
+    expect(opportunitySuggestionSchema.safeParse({
+      operation: "UPDATE",
+      targetOpportunityId: "opp-1",
+      fields,
+      evidence,
+      confidence: "high",
+      reason: "invalid numeric value",
+    }).success).toBe(false);
+  });
   it("requires evidence for every changed field", () => {
     const result = opportunitySuggestionSchema.safeParse({
       operation: "UPDATE",

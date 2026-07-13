@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import { buildAnalysisContext } from "@/lib/domain/context";
 import { DOMAIN_PACKS } from "@/lib/domain/domain-packs";
-import { applyManualEdit } from "@/lib/domain/state-manager";
+import { applyManualEdit, undoAiCreate } from "@/lib/domain/state-manager";
 import type {
   AnalysisResult,
   OpportunitySuggestion,
@@ -871,6 +871,77 @@ it("passes suppression and existing event IDs into every transition", async () =
     }),
   ]);
   expect(repositories.events.listBySession("session-1")).toHaveLength(1);
+});
+
+it("does not recreate an undone opportunity from AI update evidence on reconciliation", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  let call = 0;
+  const budget = {
+    raw: "50万",
+    amountMin: 500_000,
+    amountMax: null,
+    currency: "CNY",
+  };
+  const analyzer: OpportunityAnalyzer = {
+    analyze: vi.fn(async () => {
+      call += 1;
+      if (call === 1) {
+        return noopResult({ suggestions: [
+          createSuggestion({ title: "Undo target" }, "segment-create"),
+        ] });
+      }
+      if (call === 2) {
+        return noopResult({ suggestions: [{
+          operation: "UPDATE",
+          targetOpportunityId: "opportunity-1",
+          fields: { budget },
+          evidence: { budget: ["segment-update"] },
+          confidence: "high",
+          reason: "later AI update",
+        }] });
+      }
+      return noopResult({ suggestions: [
+        createSuggestion({ title: "Must stay suppressed", budget }, "segment-update"),
+      ] });
+    }),
+  };
+  const ids = ["opportunity-1", "event-create", "event-update"];
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer,
+    now: () => "2026-07-13T04:00:00.000Z",
+    idFactory: () => ids.shift() ?? "unexpected",
+  });
+  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-create", 1_000));
+  await orchestrator.acceptFinalSegment("session-1", makeSegment("segment-update", 2_000));
+
+  const undo = undoAiCreate({
+    opportunities: repositories.opportunities.listBySession("session-1"),
+    opportunityId: "opportunity-1",
+    eventHistory: repositories.events.listByOpportunity("opportunity-1"),
+    actor: "user",
+    now: "2026-07-13T04:01:00.000Z",
+    idFactory: () => "event-undo",
+    existingEventIds: repositories.events.idsBySession("session-1"),
+  });
+  repositories.saveTransition("session-1", undo);
+  await orchestrator.reconcile("session-1");
+
+  expect(repositories.suppressedEvidence.listBySession("session-1")).toEqual([
+    "segment-create",
+    "segment-update",
+  ]);
+  expect(repositories.opportunities.listBySession("session-1")).toEqual([]);
+  expect(repositories.events.listByOpportunity("opportunity-1")).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        id: "event-undo",
+        type: "ai_create_undone",
+        evidenceSegmentIds: ["segment-create", "segment-update"],
+      }),
+    ]),
+  );
 });
 
 it("replay providers expose frozen transcript events and analysis results", async () => {

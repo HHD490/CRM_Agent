@@ -156,6 +156,10 @@ describe("applySuggestion", () => {
         type: "opportunity_created",
         opportunityId: "event-1",
         evidenceSegmentIds: ["seg-1", "seg-2"],
+        fieldEvidence: {
+          title: ["seg-1"],
+          "enterpriseSoftware.userCount": ["seg-2"],
+        },
         actor: "ai",
         confidence: "high",
         timestamp: NOW,
@@ -772,6 +776,31 @@ describe("undoAiCreate and evidence suppression", () => {
         evidenceSegmentIds: ["seg-1", "seg-2"],
       }),
     ]);
+  });
+
+  it("suppresses all AI evidence recorded before undo, including later updates", () => {
+    const aiOpportunity = opportunity({}, { id: "opp-ai" });
+    const updateEvent: OpportunityEvent = {
+      id: "event-update",
+      opportunityId: "opp-ai",
+      type: "field_updated",
+      field: "budget",
+      evidenceSegmentIds: ["seg-3"],
+      actor: "ai",
+      confidence: "high",
+      timestamp: "2026-07-12T10:01:00.000Z",
+    };
+    const result = undoAiCreate({
+      opportunities: [aiOpportunity],
+      opportunityId: "opp-ai",
+      eventHistory: [creationEvent, updateEvent],
+      actor: "user",
+      now: NOW,
+      idFactory: ids(),
+    });
+
+    expect(result.suppressedEvidenceSegmentIds).toEqual(["seg-1", "seg-2", "seg-3"]);
+    expect(result.events[0]?.evidenceSegmentIds).toEqual(["seg-1", "seg-2", "seg-3"]);
   });
 
   it("rejects undo without a matching AI creation event", () => {

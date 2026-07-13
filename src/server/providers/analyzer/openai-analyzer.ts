@@ -64,8 +64,8 @@ const stringArraySchema: JsonSchema = {
 
 const budgetJsonSchema = strictObject({
   raw: { type: "string" },
-  amountMin: nullable({ type: "number" }),
-  amountMax: nullable({ type: "number" }),
+  amountMin: nullable({ type: "number", minimum: 0 }),
+  amountMax: nullable({ type: "number", minimum: 0 }),
   currency: nullable({ type: "string" }),
 });
 
@@ -94,14 +94,14 @@ const fieldValueJsonSchemas: Record<WireFieldKey, JsonSchema> = {
   nextActions: nullable(stringArraySchema),
   owner: nullable({ type: "string" }),
   "enterpriseSoftware.deploymentMode": nullable({ type: "string" }),
-  "enterpriseSoftware.userCount": nullable({ type: "number" }),
+  "enterpriseSoftware.userCount": nullable({ type: "number", minimum: 0 }),
   "enterpriseSoftware.subscriptionTerm": nullable({ type: "string" }),
   "enterpriseSoftware.integrations": nullable(stringArraySchema),
   "enterpriseSoftware.migration": nullable({ type: "string" }),
   "enterpriseSoftware.pocRequirement": nullable({ type: "string" }),
   "equipmentProcurement.model": nullable({ type: "string" }),
   "equipmentProcurement.specification": nullable({ type: "string" }),
-  "equipmentProcurement.quantity": nullable({ type: "number" }),
+  "equipmentProcurement.quantity": nullable({ type: "number", minimum: 0 }),
   "equipmentProcurement.delivery": nullable({ type: "string" }),
   "equipmentProcurement.installation": nullable({ type: "string" }),
   "equipmentProcurement.warranty": nullable({ type: "string" }),
@@ -170,11 +170,16 @@ const stageSchema = z.enum([
 const budgetSchema = z
   .object({
     raw: z.string(),
-    amountMin: z.number().nullable(),
-    amountMax: z.number().nullable(),
+    amountMin: z.number().nonnegative().nullable(),
+    amountMax: z.number().nonnegative().nullable(),
     currency: z.string().nullable(),
   })
-  .strict();
+  .strict()
+  .refine(
+    ({ amountMin, amountMax }) =>
+      amountMin === null || amountMax === null || amountMin <= amountMax,
+    { path: ["amountMax"], message: "amountMax must be greater than or equal to amountMin" },
+  );
 const stringArraySchemaZod = z.array(z.string());
 
 const fieldValuesSchema = z
@@ -192,14 +197,14 @@ const fieldValuesSchema = z
     nextActions: stringArraySchemaZod.nullable(),
     owner: z.string().nullable(),
     "enterpriseSoftware.deploymentMode": z.string().nullable(),
-    "enterpriseSoftware.userCount": z.number().nullable(),
+    "enterpriseSoftware.userCount": z.number().nonnegative().nullable(),
     "enterpriseSoftware.subscriptionTerm": z.string().nullable(),
     "enterpriseSoftware.integrations": stringArraySchemaZod.nullable(),
     "enterpriseSoftware.migration": z.string().nullable(),
     "enterpriseSoftware.pocRequirement": z.string().nullable(),
     "equipmentProcurement.model": z.string().nullable(),
     "equipmentProcurement.specification": z.string().nullable(),
-    "equipmentProcurement.quantity": z.number().nullable(),
+    "equipmentProcurement.quantity": z.number().nonnegative().nullable(),
     "equipmentProcurement.delivery": z.string().nullable(),
     "equipmentProcurement.installation": z.string().nullable(),
     "equipmentProcurement.warranty": z.string().nullable(),

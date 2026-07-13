@@ -165,6 +165,11 @@ export function buildOpportunityLibraryItems(runtime: AppRuntime): OpportunityLi
       const inherited = all.filter(({ id }) => !directIds.has(id));
       const evidenceIdsByField = new Map<OpportunityFieldKey, string[]>();
       for (const event of history) {
+        if (event.opportunityId === opportunity.id && event.type === "opportunity_created") {
+          for (const [field, segmentIds] of Object.entries(event.fieldEvidence ?? {})) {
+            evidenceIdsByField.set(field as OpportunityFieldKey, segmentIds ?? []);
+          }
+        }
         const changedField = changedProjectedField(event);
         if (event.opportunityId === opportunity.id && changedField) {
           evidenceIdsByField.set(changedField, event.evidenceSegmentIds);

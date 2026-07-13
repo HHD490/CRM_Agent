@@ -245,6 +245,40 @@ describe("OpenAIOpportunityAnalyzer", () => {
     });
   });
 
+  it.each([
+    ["enterpriseSoftware.userCount", -1],
+    ["equipmentProcurement.quantity", -1],
+  ] as const)("rejects negative analyzer numeric field %s", async (field, value) => {
+    const suggestion = wireSuggestion({
+      changedFieldKeys: [field],
+      fieldValues: { ...emptyFieldValues(), [field]: value },
+      evidence: { ...emptyEvidence(), [field]: ["seg-2"] },
+    });
+    const output = validOutput({ suggestions: [suggestion] });
+    const fake = fakeClient(output, output);
+
+    await expect(
+      new OpenAIOpportunityAnalyzer(fake.client, "gpt-5-mini").analyze(contextFixture()),
+    ).rejects.toBeInstanceOf(AnalyzerOutputError);
+  });
+
+  it("rejects analyzer budget ranges whose minimum exceeds maximum", async () => {
+    const suggestion = wireSuggestion({
+      changedFieldKeys: ["budget"],
+      fieldValues: {
+        ...emptyFieldValues(),
+        budget: { raw: "20-10 万", amountMin: 200_000, amountMax: 100_000, currency: "CNY" },
+      },
+      evidence: { ...emptyEvidence(), budget: ["seg-2"] },
+    });
+    const output = validOutput({ suggestions: [suggestion] });
+    const fake = fakeClient(output, output);
+
+    await expect(
+      new OpenAIOpportunityAnalyzer(fake.client, "gpt-5-mini").analyze(contextFixture()),
+    ).rejects.toBeInstanceOf(AnalyzerOutputError);
+  });
+
   it("serializes only the supplied bounded context and explicit evidence rules", async () => {
     const secret = "must-not-leak-openai-key";
     const previousKey = process.env.OPENAI_API_KEY;
