@@ -25,9 +25,9 @@
 | 命令 | 结果 | 实际证据 |
 | --- | --- | --- |
 | `AI_MODE=replay pnpm lint` | **PASS** | exit 0；0 error / 0 warning；`real 2.05s` |
-| `AI_MODE=replay pnpm test` | **PASS** | 30 files / 302 tests；0 failed；Vitest 2.76s，命令 `real 3.11s` |
+| `AI_MODE=replay pnpm test` | **PASS** | 最终收尾验证：30 files / 340 tests；0 failed；Vitest 2.80s |
 | `pnpm exec tsc --noEmit` | **PASS** | exit 0；无诊断；`real 0.93s` |
-| `AI_MODE=replay OPENAI_API_KEY= pnpm build` | **PASS** | 编译、TypeScript、10/10 page-data generation 与 route 生成完成；`real 4.89s` |
+| `AI_MODE=replay OPENAI_API_KEY= pnpm build` | **PASS** | 最终收尾构建完成，TypeScript、10/10 page-data generation 与全部 route 生成通过；约 5.3s |
 | `DATABASE_URL=/tmp/crm-agent-task13-acceptance.db pnpm db:migrate` | **PASS** | 临时 SQLite 文件迁移成功；`real 0.43s` |
 | `pnpm db:generate` | **PASS** | 6 tables；`No schema changes, nothing to migrate`；`real 1.01s` |
 
@@ -39,8 +39,8 @@ Build 保留一个既有的 Turbopack NFT trace warning：本地音频路径的�
 
 | 命令或检查 | 结果 | 证据范围 |
 | --- | --- | --- |
-| `AI_MODE=replay OPENAI_API_KEY= pnpm test:e2e` | **PASS** | 1/1 Playwright；测试 3.1s，命令 `real 3.56s`；随机数据库目录已删除 |
-| 六个黄金场景 exact projection | **PASS** | 完整 302 项套件中的 6 个 deterministic projection 均通过 |
+| `AI_MODE=replay OPENAI_API_KEY= pnpm test:e2e` | **PASS** | 最终收尾验证 1/1 Playwright；测试约 3.4s；随机数据库目录已删除 |
+| 六个黄金场景 exact projection | **PASS** | 最终 340 项套件中的 6 个 deterministic projection 均通过 |
 | 无 key 的主演示降级 | **PASS** | E2E 实际显示“演示回放”、`30 万 → 50 万`、设备商机和本地 `CRM-OPP-` ID |
 | 导出 | **PASS（自动测试）** | export route 在完整套件中通过；本轮没有把它写成浏览器实操 |
 
