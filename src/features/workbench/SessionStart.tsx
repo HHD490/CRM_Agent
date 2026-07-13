@@ -14,6 +14,12 @@ interface ImportEvent {
   error?: { message?: string };
 }
 
+interface ImportRecordingOptions {
+  title: string;
+  replayScenario?: "equipment_procurement" | "enterprise_budget_change";
+  navigateOnSession: boolean;
+}
+
 function replayWavFile(): File {
   const sampleRate = 8_000;
   const channelCount = 1;
@@ -59,44 +65,81 @@ export function SessionStart({ replayMode, initialMode }: SessionStartProps) {
     };
   }, []);
 
-  async function importRecording(recording: File, goldenDemo: boolean) {
-    setBusy(true);
-    setError(null);
+  async function importRecording(
+    recording: File,
+    options: ImportRecordingOptions,
+  ) {
     const form = new FormData();
     form.set("file", recording);
-    form.set("title", goldenDemo ? "华东客户需求沟通" : recording.name.replace(/\.[^.]+$/, ""));
-    if (goldenDemo) form.set("replayScenario", "enterprise_budget_change");
+    form.set("title", options.title);
+    if (options.replayScenario) {
+      form.set("replayScenario", options.replayScenario);
+    }
 
-    try {
-      const response = await fetch("/api/sessions/import", { method: "POST", body: form });
-      if (!response.body) throw new Error("浏览器无法读取流式转写结果");
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let buffer = "";
-      let navigated = false;
+    const response = await fetch("/api/sessions/import", { method: "POST", body: form });
+    if (!response.body) throw new Error("浏览器无法读取流式转写结果");
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let sessionCreated = false;
 
-      while (true) {
-        const { value, done } = await reader.read();
-        buffer += decoder.decode(value, { stream: !done });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() ?? "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          const event = JSON.parse(line) as ImportEvent;
-          if (event.type === "session" && event.session?.sessionId && !navigated) {
-            navigated = true;
+    while (true) {
+      const { value, done } = await reader.read();
+      buffer += decoder.decode(value, { stream: !done });
+      const lines = buffer.split("\n");
+      buffer = lines.pop() ?? "";
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line) as ImportEvent;
+        if (event.type === "session" && event.session?.sessionId) {
+          sessionCreated = true;
+          if (options.navigateOnSession) {
             router.push(`/sessions/${encodeURIComponent(event.session.sessionId)}`);
           }
-          if (event.type === "error" && !navigated) {
-            throw new Error(event.error?.message ?? "录音处理失败");
-          }
         }
-        if (done) break;
+        if (event.type === "error") {
+          throw new Error(event.error?.message ?? "录音处理失败");
+        }
       }
-      if (!navigated) throw new Error("录音处理未创建会话");
+      if (done) break;
+    }
+    if (!sessionCreated) throw new Error("录音处理未创建会话");
+  }
+
+  async function runImport(recording: File) {
+    setBusy(true);
+    setError(null);
+    try {
+      await importRecording(recording, {
+        title: recording.name.replace(/\.[^.]+$/, ""),
+        navigateOnSession: true,
+      });
     } catch (reason) {
       if (mountedRef.current) {
         setError(reason instanceof Error ? reason.message : "录音导入失败");
+      }
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }
+
+  async function loadGoldenDataset() {
+    setBusy(true);
+    setError(null);
+    try {
+      await importRecording(replayWavFile(), {
+        title: "黄金演示数据集 · 设备采购回放",
+        replayScenario: "equipment_procurement",
+        navigateOnSession: false,
+      });
+      await importRecording(replayWavFile(), {
+        title: "黄金演示数据集 · 华东 CRM 回放",
+        replayScenario: "enterprise_budget_change",
+        navigateOnSession: true,
+      });
+    } catch (reason) {
+      if (mountedRef.current) {
+        setError(reason instanceof Error ? reason.message : "黄金演示数据集载入失败");
       }
     } finally {
       if (mountedRef.current) setBusy(false);
@@ -159,19 +202,22 @@ export function SessionStart({ replayMode, initialMode }: SessionStartProps) {
             className="primary-action"
             type="button"
             disabled={!file || busy}
-            onClick={() => { if (file) void importRecording(file, false); }}
+            onClick={() => { if (file) void runImport(file); }}
           >
             {busy ? "正在创建会话…" : "导入并识别"}
           </button>
           {replayMode ? (
-            <button
-              className="replay-action"
-              type="button"
-              disabled={busy}
-              onClick={() => { void importRecording(replayWavFile(), true); }}
-            >
-              载入黄金演示
-            </button>
+            <div>
+              <p>黄金演示数据集会依次载入两个预置回放会话（设备采购、企业软件），不是现场录音。</p>
+              <button
+                className="replay-action"
+                type="button"
+                disabled={busy}
+                onClick={() => { void loadGoldenDataset(); }}
+              >
+                载入黄金演示数据集
+              </button>
+            </div>
           ) : null}
         </section>
       ) : (

@@ -342,9 +342,45 @@ describe.sequential("recording import route", () => {
           expect.objectContaining({ speaker: "customer", role: "customer" }),
           expect.objectContaining({ speaker: "customer", role: "customer" }),
         ],
-        opportunities: [expect.objectContaining({ id: "opportunity-1" })],
+        opportunities: [expect.objectContaining({ id: "enterprise-budget-opportunity" })],
       },
     });
+  });
+
+  it("runs a selected frozen replay independently of the default configured scenario", async () => {
+    vi.stubEnv("AI_MODE", "replay");
+    vi.stubEnv("REPLAY_SCENARIO", "enterprise_budget_change");
+    const defaultProviders = createProviders({
+      aiMode: "replay",
+      replayScenario: goldenScenarios.enterpriseBudgetChange,
+    });
+    const equipment = goldenScenarios.equipmentProcurement;
+    const runtime = await testRuntime({
+      stt: defaultProviders.stt,
+      analyzer: defaultProviders.analyzer,
+      ids: ["session-equipment", ...equipment.generatedIds],
+    });
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    const request = await importRequest(wavWithDeclaredDuration(9), {
+      replayScenario: "equipment_procurement",
+    });
+    const response = await withRuntime(runtime, () => importRecording(request));
+    const events = await lines(response);
+
+    expect(response.status).toBe(200);
+    expect(events.at(-1)).toMatchObject({
+      type: "complete",
+      session: {
+        sessionId: "session-equipment",
+        sourceType: "replay",
+        speakerMap: { buyer: "customer" },
+        opportunities: [expect.objectContaining({
+          fields: expect.objectContaining({ title: "边缘服务器采购" }),
+        })],
+      },
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it("finishes a full replay import when runtime opportunity ids are not fixture ids", async () => {
@@ -380,7 +416,7 @@ describe.sequential("recording import route", () => {
         opportunities: [
           expect.objectContaining({
             fields: expect.objectContaining({
-              budget: expect.objectContaining({ raw: "五十万", amountMin: 500_000 }),
+              budget: expect.objectContaining({ raw: "50 万", amountMin: 500_000 }),
             }),
           }),
         ],
@@ -399,7 +435,9 @@ describe.sequential("recording import route", () => {
       session: { opportunities: Array<{ id: string }> };
     };
     expect(complete.session.opportunities).toHaveLength(1);
-    expect(complete.session.opportunities[0]?.id).not.toBe("opportunity-1");
+    expect(complete.session.opportunities[0]?.id).not.toBe(
+      "enterprise-budget-opportunity",
+    );
 
     const library = await withRuntime(runtime, () => listOpportunities());
     expect(library.status).toBe(200);
@@ -408,7 +446,7 @@ describe.sequential("recording import route", () => {
         id: complete.session.opportunities[0]?.id,
         source: expect.objectContaining({ sourceType: "replay" }),
         fields: expect.objectContaining({
-          budget: expect.objectContaining({ raw: "五十万", amountMin: 500_000 }),
+          budget: expect.objectContaining({ raw: "50 万", amountMin: 500_000 }),
         }),
         history: expect.arrayContaining([
           expect.objectContaining({ type: "opportunity_created" }),

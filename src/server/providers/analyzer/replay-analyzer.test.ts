@@ -8,7 +8,7 @@ import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
 
 const scenario = goldenScenarios.enterpriseBudgetChange;
 
-function runtimeOpportunity(id: string, title = "私有化 CRM 采购"): Opportunity {
+function runtimeOpportunity(id: string, title = "华东 CRM 升级项目"): Opportunity {
   const creation = scenario.analysisBySegmentId["enterprise-budget-30"]!
     .incremental.suggestions[0]!;
   const ids = [id, `${id}-created`];
@@ -62,7 +62,7 @@ describe("ReplayOpportunityAnalyzer logical opportunity targets", () => {
 
     await expect(analyzer.analyze(
       secondSegmentContext([runtimeOpportunity("runtime-other", "其他采购")]),
-    )).rejects.toThrow(/Replay target opportunity-1 not found/);
+    )).rejects.toThrow(/Replay target enterprise-budget-opportunity not found/);
   });
 
   it("rejects a configured logical target when multiple opportunities match", async () => {
@@ -74,7 +74,7 @@ describe("ReplayOpportunityAnalyzer logical opportunity targets", () => {
     await expect(analyzer.analyze(secondSegmentContext([
       runtimeOpportunity("runtime-one"),
       runtimeOpportunity("runtime-two"),
-    ]))).rejects.toThrow(/Replay target opportunity-1 is ambiguous/);
+    ]))).rejects.toThrow(/Replay target enterprise-budget-opportunity is ambiguous/);
   });
 
   it("defers an unresolved target only when no trusted customer can pass the role gate", async () => {
@@ -97,7 +97,9 @@ describe("ReplayOpportunityAnalyzer logical opportunity targets", () => {
       suppressedEvidenceIds: [],
     }));
 
-    expect(result.suggestions[0]?.targetOpportunityId).toBe("opportunity-1");
+    expect(result.suggestions[0]?.targetOpportunityId).toBe(
+      "enterprise-budget-opportunity",
+    );
   });
 
   it("still rejects an empty target set when a trusted customer is present", async () => {
@@ -108,6 +110,6 @@ describe("ReplayOpportunityAnalyzer logical opportunity targets", () => {
 
     await expect(analyzer.analyze(
       secondSegmentContext([]),
-    )).rejects.toThrow(/Replay target opportunity-1 not found/);
+    )).rejects.toThrow(/Replay target enterprise-budget-opportunity not found/);
   });
 });

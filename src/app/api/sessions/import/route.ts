@@ -11,7 +11,12 @@ import {
   validateAudioFile,
 } from "@/server/storage/audio-store";
 import { sessionProjection } from "@/server/services/api";
-import { getRuntime, type AppRuntime } from "@/server/services/runtime";
+import { createProviders } from "@/server/services/provider-factory";
+import {
+  createRuntime,
+  getRuntime,
+  type AppRuntime,
+} from "@/server/services/runtime";
 
 export const runtime = "nodejs";
 
@@ -147,11 +152,9 @@ async function requestFile(request: Request): Promise<{
     const rawReplayScenario = form.get("replayScenario");
     let replayScenario: ReplayScenarioId | null = null;
     if (rawReplayScenario !== null) {
-      const configuredScenario = process.env.REPLAY_SCENARIO ?? "enterprise_budget_change";
       const isAllowed =
         typeof rawReplayScenario === "string" &&
         Object.hasOwn(REPLAY_CATALOG, rawReplayScenario) &&
-        rawReplayScenario === configuredScenario &&
         (process.env.AI_MODE ?? "replay") === "replay";
       if (!isAllowed) {
         throw new ImportRequestError(
@@ -276,12 +279,25 @@ export async function POST(request: Request): Promise<Response> {
     );
   }
 
-  const app = getRuntime();
+  const defaultApp = getRuntime();
+  const replayScenario = upload.replayScenario
+    ? REPLAY_CATALOG[upload.replayScenario]
+    : null;
+  const replayProviders = replayScenario
+    ? createProviders({ aiMode: "replay", replayScenario })
+    : null;
+  const app = replayProviders
+    ? createRuntime({
+        repositories: defaultApp.repositories,
+        analyzer: replayProviders.analyzer,
+        stt: replayProviders.stt,
+        audioStore: defaultApp.audioStore,
+        now: defaultApp.now,
+        idFactory: defaultApp.idFactory,
+      })
+    : defaultApp;
   const sessionId = app.idFactory();
   try {
-    const replayScenario = upload.replayScenario
-      ? REPLAY_CATALOG[upload.replayScenario]
-      : null;
     const trustedSpeakerMap = Object.fromEntries(
       (replayScenario?.segments ?? [])
         .filter(({ role }) => role === "sales" || role === "customer")

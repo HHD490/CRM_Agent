@@ -68,19 +68,28 @@ describe("SessionStart", () => {
     expect(request?.[1]?.body).toBeInstanceOf(FormData);
   });
 
-  it("offers a clearly labeled golden replay through the real import route", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(ndjsonResponse([
-      { type: "session", session: { sessionId: "session-replay" } },
-      { type: "complete", session: { sessionId: "session-replay" } },
-    ]));
+  it("honestly loads equipment then enterprise as one frozen golden demo dataset", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(ndjsonResponse([
+        { type: "session", session: { sessionId: "session-equipment" } },
+        { type: "complete", session: { sessionId: "session-equipment" } },
+      ]))
+      .mockResolvedValueOnce(ndjsonResponse([
+        { type: "session", session: { sessionId: "session-enterprise" } },
+        { type: "complete", session: { sessionId: "session-enterprise" } },
+      ]));
     vi.stubGlobal("fetch", fetchMock);
     render(<SessionStart replayMode initialMode="upload" />);
 
-    fireEvent.click(screen.getByRole("button", { name: "载入黄金演示" }));
+    expect(screen.getByText(/两个预置回放会话/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "载入黄金演示数据集" }));
 
-    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/sessions/session-replay"));
-    const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
-    const replayFile = form.get("file") as File;
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/sessions/session-enterprise"));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(pushMock).toHaveBeenCalledTimes(1);
+    const equipmentForm = fetchMock.mock.calls[0]?.[1]?.body as FormData;
+    const enterpriseForm = fetchMock.mock.calls[1]?.[1]?.body as FormData;
+    const replayFile = enterpriseForm.get("file") as File;
     expect(replayFile.name).toBe("黄金演示.wav");
     const bytes = new Uint8Array(await replayFile.arrayBuffer());
     const wav = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -88,7 +97,9 @@ describe("SessionStart", () => {
     expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe("RIFF");
     expect(new TextDecoder().decode(bytes.subarray(8, 12))).toBe("WAVE");
     expect(wav.getUint32(40, true) / wav.getUint32(28, true)).toBeGreaterThanOrEqual(8);
-    expect(form.get("title")).toBe("华东客户需求沟通");
-    expect(form.get("replayScenario")).toBe("enterprise_budget_change");
+    expect(equipmentForm.get("title")).toBe("黄金演示数据集 · 设备采购回放");
+    expect(equipmentForm.get("replayScenario")).toBe("equipment_procurement");
+    expect(enterpriseForm.get("title")).toBe("黄金演示数据集 · 华东 CRM 回放");
+    expect(enterpriseForm.get("replayScenario")).toBe("enterprise_budget_change");
   });
 });
