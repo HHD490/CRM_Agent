@@ -4,19 +4,12 @@ import { describe, expect, it } from "vitest";
 import Page from "./page";
 
 describe("home page", () => {
-  it("links to the three CRM opportunity workflows", () => {
+  it("exposes the real session entry without implying external CRM writes", () => {
     render(<Page />);
 
     expect(
-      screen.getByRole("link", { name: "开始新会话" }),
+      screen.getByRole("link", { name: "开始商机识别" }),
     ).toHaveAttribute("href", "/sessions/new");
-    expect(screen.getByRole("link", { name: "查看商机" })).toHaveAttribute(
-      "href",
-      "/opportunities",
-    );
-    expect(screen.getByRole("link", { name: "同步 CRM" })).toHaveAttribute(
-      "href",
-      "/sync",
-    );
+    expect(screen.getByText(/不会写入真实外部系统/)).toBeVisible();
   });
 });
