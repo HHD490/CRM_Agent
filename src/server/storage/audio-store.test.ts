@@ -92,6 +92,20 @@ describe("audio validation and storage", () => {
     ]);
   });
 
+  it("serializes concurrent different-format saves so the last save remains readable", async () => {
+    const target = await store();
+    await Promise.all([
+      target.store.save("session-1", "audio/mpeg", new Uint8Array([1, 2])),
+      target.store.save("session-1", "audio/wav", new Uint8Array([3, 4, 5])),
+    ]);
+
+    const opened = await target.store.open("session-1", null);
+    expect(opened.headers.get("content-type")).toBe("audio/wav");
+    expect(
+      Array.from(new Uint8Array(await new Response(opened.stream).arrayBuffer())),
+    ).toEqual([3, 4, 5]);
+  });
+
   it.each(["bytes=10-20", "bytes=0-1,3-4", "items=0-1", "bytes=bad"])(
     "rejects malformed or unsatisfiable range %s",
     async (range) => {

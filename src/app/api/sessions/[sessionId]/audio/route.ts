@@ -3,6 +3,7 @@ import {
   AudioRangeError,
   AudioValidationError,
   MAX_AUDIO_BYTES,
+  parsedWavDurationSeconds,
   validateAudioBytes,
 } from "@/server/storage/audio-store";
 import {
@@ -32,7 +33,14 @@ export async function PUT(request: Request, context: RouteContext): Promise<Resp
     const bytes = new Uint8Array(await request.arrayBuffer());
     let validated: ReturnType<typeof validateAudioBytes>;
     try {
-      validated = validateAudioBytes(request.headers.get("content-type"), bytes);
+      const initial = validateAudioBytes(request.headers.get("content-type"), bytes);
+      const duration =
+        initial.extension === "wav" ? parsedWavDurationSeconds(bytes) : null;
+      validated = validateAudioBytes(
+        request.headers.get("content-type"),
+        bytes,
+        duration,
+      );
     } catch (error) {
       if (error instanceof AudioValidationError) {
         throw new ApiRouteError(400, "validation_error", error.message);

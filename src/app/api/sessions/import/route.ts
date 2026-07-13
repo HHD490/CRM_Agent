@@ -158,8 +158,9 @@ function importEventStream(
   file: File,
 ): ReadableStream<Uint8Array> {
   async function* events(): AsyncGenerator<NdjsonEvent> {
-    yield { type: "session", session: sessionProjection(app, sessionId) };
+    let terminal = false;
     try {
+      yield { type: "session", session: sessionProjection(app, sessionId) };
       for await (const event of app.stt.transcribeFile({ sessionId, file })) {
         if (event.type === "partial") {
           yield {
@@ -177,8 +178,11 @@ function importEventStream(
           role: "unknown" as const,
           isFinal: true as const,
         };
+        const persisted = app.orchestrator.persistFinalSegment(sessionId, segment);
         yield { type: "final", segment };
-        await app.orchestrator.acceptFinalSegment(sessionId, segment);
+        if (persisted.analysisStatus !== "completed") {
+          await app.analyzeSegment(sessionId, segment.id);
+        }
         const projection = sessionProjection(app, sessionId);
         yield {
           type: "opportunities",
@@ -190,9 +194,11 @@ function importEventStream(
       app.repositories.sessions.setReconciliationRequired(sessionId, true);
       await app.orchestrator.reconcile(sessionId);
       app.repositories.sessions.setStatus(sessionId, "ended", app.now());
+      terminal = true;
       yield { type: "complete", session: sessionProjection(app, sessionId) };
     } catch (error) {
       app.repositories.sessions.setStatus(sessionId, "failed", app.now());
+      terminal = true;
       yield {
         type: "error",
         error: {
@@ -202,6 +208,10 @@ function importEventStream(
         },
         session: sessionProjection(app, sessionId),
       };
+    } finally {
+      if (!terminal) {
+        app.repositories.sessions.setStatus(sessionId, "disconnected", app.now());
+      }
     }
   }
 

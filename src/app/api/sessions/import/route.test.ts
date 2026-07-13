@@ -101,21 +101,26 @@ class FixtureStt implements SttProvider {
   constructor(
     private readonly events: readonly TranscriptEvent[],
     private readonly failure?: Error,
+    private readonly onReturn?: () => void,
   ) {}
 
   async *transcribeFile(input: { sessionId: string; file: File }) {
-    void input.file;
-    for (const event of this.events) {
-      if (event.type === "final") {
-        yield {
-          type: "final" as const,
-          segment: { ...event.segment, sessionId: input.sessionId },
-        };
-      } else {
-        yield event;
+    try {
+      void input.file;
+      for (const event of this.events) {
+        if (event.type === "final") {
+          yield {
+            type: "final" as const,
+            segment: { ...event.segment, sessionId: input.sessionId },
+          };
+        } else {
+          yield event;
+        }
       }
+      if (this.failure) throw this.failure;
+    } finally {
+      this.onReturn?.();
     }
-    if (this.failure) throw this.failure;
   }
 }
 
@@ -310,19 +315,44 @@ describe.sequential("recording import route", () => {
     expect(new Set([...firstIds, ...secondIds]).size).toBe(4);
   });
 
-  it("does not leak an unhandled rejection when the consumer cancels", async () => {
+  it("persists a final before yielding it and safely disconnects when the consumer cancels", async () => {
+    const analyze = vi.fn(async () => ({
+      detectedDomain: "general" as const,
+      rollingSummary: "",
+      suggestions: [],
+    }));
+    const upstreamReturned = vi.fn();
     const runtime = await testRuntime({
-      stt: new FixtureStt([
-        { type: "partial", text: "one", segmentId: null },
-        { type: "partial", text: "two", segmentId: null },
-      ]),
+      stt: new FixtureStt(
+        [{ type: "final", segment: finalSegment() }],
+        undefined,
+        upstreamReturned,
+      ),
+      analyzer: { analyze },
     });
     const request = await importRequest(audioFile());
     const response = await withRuntime(runtime, () => importRecording(request));
     const reader = response.body!.getReader();
-    await reader.read();
+    const sessionLine = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(sessionLine.value))).toMatchObject({
+      type: "session",
+    });
+    const finalLine = await reader.read();
+    expect(JSON.parse(new TextDecoder().decode(finalLine.value))).toMatchObject({
+      type: "final",
+    });
     await reader.cancel();
     await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(runtime.repositories.segments.listBySession("session-import-1")).toEqual([
+      expect.objectContaining({ analysisStatus: "pending", role: "unknown" }),
+    ]);
+    expect(runtime.repositories.sessions.get("session-import-1")).toMatchObject({
+      status: "disconnected",
+      endedAt: now,
+    });
+    expect(analyze).not.toHaveBeenCalled();
+    expect(upstreamReturned).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -387,6 +417,45 @@ describe.sequential("session audio route", () => {
     );
     expect(invalid.status).toBe(416);
     expect(invalid.headers.get("content-range")).toBe("bytes */5");
+  });
+
+  it("rejects a PUT WAV whose parsed duration exceeds ten minutes", async () => {
+    const runtime = await testRuntime({ stt: new FixtureStt([]) });
+    runtime.repositories.sessions.create({
+      id: "session-import-1",
+      sourceType: "realtime",
+      title: "Realtime",
+      domain: "general",
+      domainMode: "auto",
+      status: "active",
+      speakerMap: {},
+      rollingSummary: "",
+      reconciliationRequired: false,
+      audioPath: null,
+      createdAt: now,
+      endedAt: null,
+    });
+    const wav = wavWithDeclaredDuration(601);
+    const response = await withRuntime(runtime, async () =>
+      putAudio(
+        new Request("http://test/api/sessions/session-import-1/audio", {
+          method: "PUT",
+          headers: { "content-type": "audio/wav" },
+          body: new Uint8Array(await wav.arrayBuffer()),
+        }),
+        params("session-import-1"),
+      ),
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: expect.objectContaining({
+        code: "validation_error",
+        message: expect.stringMatching(/10 minutes/),
+        retryable: false,
+      }),
+    });
+    expect(runtime.repositories.sessions.get("session-import-1")?.audioPath).toBeNull();
   });
 
   it("rejects traversal ids and unsupported PUT MIME before storage", async () => {

@@ -693,6 +693,32 @@ it("reports a missing session before trying to persist a final segment", async (
   ).rejects.toThrow("Session not found: missing");
 });
 
+it("can durably persist a final without analyzing until explicitly requested", async () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(makeSession());
+  const analyze = vi.fn(async () => noopResult());
+  const orchestrator = new SessionOrchestrator({
+    repositories,
+    analyzer: { analyze },
+    now: () => "2026-07-13T01:00:00.000Z",
+    idFactory: () => "unused",
+  });
+
+  const persisted = orchestrator.persistFinalSegment(
+    "session-1",
+    makeSegment("segment-pending", 1_000),
+  );
+  expect(persisted).toMatchObject({
+    id: "segment-pending",
+    analysisStatus: "pending",
+  });
+  expect(analyze).not.toHaveBeenCalled();
+
+  await orchestrator.analyzePersistedSegment("session-1", "segment-pending");
+  expect(analyze).toHaveBeenCalledTimes(1);
+  expect(repositories.segments.get("segment-pending")?.analysisStatus).toBe("completed");
+});
+
 it("keeps the final segment when analysis fails without writing opportunity state", async () => {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create(makeSession());

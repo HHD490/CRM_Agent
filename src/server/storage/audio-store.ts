@@ -207,6 +207,8 @@ function parseRange(
 }
 
 export class LocalAudioStore implements AudioStore {
+  private readonly sessionSaveLocks = new Map<string, Promise<void>>();
+
   constructor(
     private readonly root = path.join(
       /*turbopackIgnore: true*/ process.cwd(),
@@ -222,38 +224,53 @@ export class LocalAudioStore implements AudioStore {
   ): Promise<{ path: string; mimeType: string }> {
     validateSessionId(sessionId);
     const validated = validateAudioBytes(mimeType, bytes);
-    await mkdir(this.root, { recursive: true });
-    const target = path.join(
-      /*turbopackIgnore: true*/ this.root,
-      `${sessionId}.${validated.extension}`,
-    );
-    const temporary = path.join(
-      /*turbopackIgnore: true*/ this.root,
-      `.${sessionId}.${randomUUID()}.tmp`,
-    );
+    const previous = this.sessionSaveLocks.get(sessionId) ?? Promise.resolve();
+    let release: () => void = () => undefined;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = previous.then(() => current);
+    this.sessionSaveLocks.set(sessionId, tail);
+    await previous;
     try {
-      await writeFile(temporary, bytes);
-      await rename(temporary, target);
-    } finally {
-      await unlink(temporary).catch(() => undefined);
-    }
+      await mkdir(this.root, { recursive: true });
+      const target = path.join(
+        /*turbopackIgnore: true*/ this.root,
+        `${sessionId}.${validated.extension}`,
+      );
+      const temporary = path.join(
+        /*turbopackIgnore: true*/ this.root,
+        `.${sessionId}.${randomUUID()}.tmp`,
+      );
+      try {
+        await writeFile(temporary, bytes);
+        await rename(temporary, target);
+      } finally {
+        await unlink(temporary).catch(() => undefined);
+      }
 
-    await Promise.all(
-      (Object.keys(extensionMimes) as AudioExtension[])
-        .filter((extension) => extension !== validated.extension)
-        .map((extension) =>
-          unlink(
-            path.join(
-              /*turbopackIgnore: true*/ this.root,
-              `${sessionId}.${extension}`,
-            ),
-          ).catch(() => undefined),
-        ),
-    );
-    return {
-      path: `data/audio/${sessionId}.${validated.extension}`,
-      mimeType: validated.mimeType,
-    };
+      await Promise.all(
+        (Object.keys(extensionMimes) as AudioExtension[])
+          .filter((extension) => extension !== validated.extension)
+          .map((extension) =>
+            unlink(
+              path.join(
+                /*turbopackIgnore: true*/ this.root,
+                `${sessionId}.${extension}`,
+              ),
+            ).catch(() => undefined),
+          ),
+      );
+      return {
+        path: `data/audio/${sessionId}.${validated.extension}`,
+        mimeType: validated.mimeType,
+      };
+    } finally {
+      release();
+      if (this.sessionSaveLocks.get(sessionId) === tail) {
+        this.sessionSaveLocks.delete(sessionId);
+      }
+    }
   }
 
   async open(sessionId: string, rangeHeader: string | null) {

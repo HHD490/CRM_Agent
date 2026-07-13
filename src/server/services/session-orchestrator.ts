@@ -11,6 +11,7 @@ import type {
 import {
   createRepositories,
   type AnalysisCompletion,
+  type TranscriptSegmentRecord,
 } from "@/server/db/repositories";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 
@@ -55,6 +56,15 @@ export class SessionOrchestrator {
     sessionId: string,
     segment: TranscriptSegment,
   ): Promise<void> {
+    const stored = this.persistFinalSegment(sessionId, segment);
+    if (stored.analysisStatus === "completed") return;
+    await this.analyzePersistedSegment(sessionId, segment.id);
+  }
+
+  persistFinalSegment(
+    sessionId: string,
+    segment: TranscriptSegment,
+  ): TranscriptSegmentRecord {
     if (!this.repositories.sessions.get(sessionId)) {
       throw new Error(`Session not found: ${sessionId}`);
     }
@@ -62,8 +72,7 @@ export class SessionOrchestrator {
     if (result.kind === "conflict") {
       throw new Error(`Segment content conflict: ${segment.id}`);
     }
-    if (result.segment.analysisStatus === "completed") return;
-    await this.analyzePersistedSegment(sessionId, segment.id);
+    return result.segment;
   }
 
   async analyzePersistedSegment(sessionId: string, segmentId: string): Promise<void> {
