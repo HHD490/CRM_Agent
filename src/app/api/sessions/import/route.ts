@@ -2,6 +2,10 @@ import type { TranscriptSegment } from "@/lib/domain/types";
 import { SttOutputError } from "@/server/providers/stt/openai-stt";
 import { namespacedTranscriptSegmentId } from "@/server/providers/stt/types";
 import {
+  REPLAY_CATALOG,
+  type ReplayScenarioId,
+} from "@/server/providers/replay/catalog";
+import {
   AudioValidationError,
   parsedWavDurationSeconds,
   validateAudioFile,
@@ -86,6 +90,7 @@ async function requestFile(request: Request): Promise<{
   bytes: Uint8Array;
   title: string;
   mimeType: ReturnType<typeof validateAudioFile>["mimeType"];
+  replayScenario: ReplayScenarioId | null;
 }> {
   if (!request.headers.get("content-type")?.toLowerCase().startsWith("multipart/form-data")) {
     throw new ImportRequestError(
@@ -139,7 +144,32 @@ async function requestFile(request: Request): Promise<{
     const title = typeof rawTitle === "string" && rawTitle.trim()
       ? rawTitle.trim().slice(0, 200)
       : "录音导入";
-    return { file, bytes, title, mimeType: validated.mimeType };
+    const rawReplayScenario = form.get("replayScenario");
+    let replayScenario: ReplayScenarioId | null = null;
+    if (rawReplayScenario !== null) {
+      const configuredScenario = process.env.REPLAY_SCENARIO ?? "enterprise_budget_change";
+      const isAllowed =
+        typeof rawReplayScenario === "string" &&
+        Object.hasOwn(REPLAY_CATALOG, rawReplayScenario) &&
+        rawReplayScenario === configuredScenario &&
+        (process.env.AI_MODE ?? "replay") === "replay";
+      if (!isAllowed) {
+        throw new ImportRequestError(
+          400,
+          "validation_error",
+          "Replay scenario is unavailable",
+          false,
+        );
+      }
+      replayScenario = rawReplayScenario as ReplayScenarioId;
+    }
+    return {
+      file,
+      bytes,
+      title,
+      mimeType: validated.mimeType,
+      replayScenario,
+    };
   } catch (error) {
     if (error instanceof AudioValidationError) {
       throw new ImportRequestError(400, "validation_error", error.message, false);
@@ -249,14 +279,22 @@ export async function POST(request: Request): Promise<Response> {
   const app = getRuntime();
   const sessionId = app.idFactory();
   try {
+    const replayScenario = upload.replayScenario
+      ? REPLAY_CATALOG[upload.replayScenario]
+      : null;
+    const trustedSpeakerMap = Object.fromEntries(
+      (replayScenario?.segments ?? [])
+        .filter(({ role }) => role === "sales" || role === "customer")
+        .map(({ speaker, role }) => [speaker, role]),
+    );
     app.repositories.sessions.create({
       id: sessionId,
-      sourceType: "upload",
+      sourceType: replayScenario ? "replay" : "upload",
       title: upload.title,
       domain: "general",
       domainMode: "auto",
       status: "active",
-      speakerMap: {},
+      speakerMap: trustedSpeakerMap,
       rollingSummary: "",
       reconciliationRequired: false,
       audioPath: null,

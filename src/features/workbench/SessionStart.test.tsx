@@ -78,9 +78,17 @@ describe("SessionStart", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "载入黄金演示" }));
 
-    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/sessions/session-replay?replay=1"));
+    await waitFor(() => expect(pushMock).toHaveBeenCalledWith("/sessions/session-replay"));
     const form = fetchMock.mock.calls[0]?.[1]?.body as FormData;
-    expect((form.get("file") as File).name).toBe("黄金演示.wav");
+    const replayFile = form.get("file") as File;
+    expect(replayFile.name).toBe("黄金演示.wav");
+    const bytes = new Uint8Array(await replayFile.arrayBuffer());
+    const wav = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    expect(bytes.byteLength).toBeGreaterThan(44);
+    expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe("RIFF");
+    expect(new TextDecoder().decode(bytes.subarray(8, 12))).toBe("WAVE");
+    expect(wav.getUint32(40, true) / wav.getUint32(28, true)).toBeGreaterThanOrEqual(8);
     expect(form.get("title")).toBe("华东客户需求沟通");
+    expect(form.get("replayScenario")).toBe("enterprise_budget_change");
   });
 });

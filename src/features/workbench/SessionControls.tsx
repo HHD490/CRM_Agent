@@ -129,7 +129,11 @@ export function SessionControls({
           </div>
           <p className="timing-note">{timingNote}</p>
           <div className="realtime-actions">
-            {realtimeStatus === "connected" || realtimeStatus === "connecting" ? (
+            {realtimeStatus === "stopping" ? (
+              <button type="button" className="secondary-action" disabled>
+                正在收口
+              </button>
+            ) : realtimeStatus === "connected" || realtimeStatus === "connecting" ? (
               <button type="button" className="danger-action" onClick={onStopRealtime}>
                 结束并收口
               </button>

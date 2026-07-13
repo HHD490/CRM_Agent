@@ -59,7 +59,7 @@ const equipmentFieldsSchema = z.object({
 }).partial().strict();
 
 export const createSessionSchema = z.object({
-  sourceType: z.enum(["upload", "realtime", "replay"]),
+  sourceType: z.enum(["upload", "realtime"]),
   title: z.string().trim().min(1),
   domain: domainSchema.optional(),
   domainMode: z.enum(["auto", "manual"]).optional(),

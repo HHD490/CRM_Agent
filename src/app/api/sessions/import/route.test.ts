@@ -62,14 +62,22 @@ function wavWithDeclaredDuration(seconds: number): File {
   return audioFile("too-long.wav", "audio/wav", bytes);
 }
 
-async function importRequest(file: File): Promise<Request> {
+async function importRequest(
+  file: File,
+  fields: Record<string, string> = {},
+): Promise<Request> {
   const boundary = "crm-agent-test-boundary";
   const encoder = new TextEncoder();
   const prefix = encoder.encode(
     `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${file.name}"\r\nContent-Type: ${file.type}\r\n\r\n`,
   );
+  const extraFields = Object.entries(fields)
+    .map(([name, value]) =>
+      `\r\n--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}`,
+    )
+    .join("");
   const suffix = encoder.encode(
-    `\r\n--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\n客户录音\r\n--${boundary}--\r\n`,
+    `\r\n--${boundary}\r\nContent-Disposition: form-data; name="title"\r\n\r\n客户录音${extraFields}\r\n--${boundary}--\r\n`,
   );
   const fileBytes = new Uint8Array(await file.arrayBuffer());
   const body = new Uint8Array(prefix.byteLength + fileBytes.byteLength + suffix.byteLength);
@@ -162,6 +170,7 @@ async function lines(response: Response): Promise<Array<Record<string, unknown>>
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
 });
 
 describe.sequential("recording import route", () => {
@@ -302,6 +311,57 @@ describe.sequential("recording import route", () => {
     const events = await lines(response);
     expect(events.at(-1)).toMatchObject({ type: "complete" });
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it("creates an allowlisted replay with trusted roles and a final opportunity in one import", async () => {
+    vi.stubEnv("AI_MODE", "replay");
+    vi.stubEnv("REPLAY_SCENARIO", "enterprise_budget_change");
+    const scenario = goldenScenarios.enterpriseBudgetChange;
+    const runtime = await testRuntime({
+      stt: new ReplaySttProvider(scenario.transcriptEvents),
+      analyzer: new ReplayOpportunityAnalyzer(scenario.analysisBySegmentId),
+      ids: ["session-replay", ...scenario.generatedIds],
+    });
+
+    const request = await importRequest(wavWithDeclaredDuration(9), {
+      replayScenario: "enterprise_budget_change",
+    });
+    const response = await withRuntime(runtime, () => importRecording(request));
+    const events = await lines(response);
+
+    expect(response.status).toBe(200);
+    expect(events.at(-1)).toMatchObject({
+      type: "complete",
+      session: {
+        sessionId: "session-replay",
+        sourceType: "replay",
+        speakerMap: { customer: "customer" },
+        transcript: [
+          expect.objectContaining({ speaker: "customer", role: "customer" }),
+          expect.objectContaining({ speaker: "customer", role: "customer" }),
+        ],
+        opportunities: [expect.objectContaining({ id: "opportunity-1" })],
+      },
+    });
+  });
+
+  it("rejects replay trust markers outside replay mode before durable state", async () => {
+    vi.stubEnv("AI_MODE", "live");
+    const runtime = await testRuntime({ stt: new FixtureStt([]) });
+    const request = await importRequest(wavWithDeclaredDuration(9), {
+      replayScenario: "enterprise_budget_change",
+    });
+
+    const response = await withRuntime(runtime, () => importRecording(request));
+
+    expect(response.status).toBe(400);
+    expect(await lines(response)).toEqual([
+      {
+        type: "error",
+        error: expect.objectContaining({ code: "validation_error", retryable: false }),
+      },
+    ]);
+    expect(runtime.repositories.sessions.list()).toEqual([]);
   });
 
   it("namespaces replay segment ids so the same fixture can be imported twice", async () => {

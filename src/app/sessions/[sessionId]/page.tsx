@@ -13,7 +13,8 @@ interface SessionPageProps {
 }
 
 export default async function SessionPage({ params, searchParams }: SessionPageProps) {
-  const [{ sessionId }, { replay }] = await Promise.all([params, searchParams]);
+  const { sessionId } = await params;
+  void searchParams;
   let projection: WorkbenchProjection;
   try {
     projection = sessionProjection(getRuntime(), sessionId) as WorkbenchProjection;
@@ -24,7 +25,7 @@ export default async function SessionPage({ params, searchParams }: SessionPageP
   return (
     <Workbench
       initialProjection={projection}
-      replayMode={replay === "1" || (process.env.AI_MODE ?? "replay") === "replay"}
+      replayMode={projection.sourceType === "replay"}
     />
   );
 }

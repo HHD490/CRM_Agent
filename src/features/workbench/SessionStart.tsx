@@ -15,7 +15,13 @@ interface ImportEvent {
 }
 
 function replayWavFile(): File {
-  const bytes = new Uint8Array(44);
+  const sampleRate = 8_000;
+  const channelCount = 1;
+  const bitsPerSample = 16;
+  const durationSeconds = 9;
+  const bytesPerSample = bitsPerSample / 8;
+  const dataLength = sampleRate * durationSeconds * channelCount * bytesPerSample;
+  const bytes = new Uint8Array(44 + dataLength);
   const view = new DataView(bytes.buffer);
   const writeAscii = (offset: number, value: string) => {
     for (let index = 0; index < value.length; index += 1) {
@@ -23,18 +29,18 @@ function replayWavFile(): File {
     }
   };
   writeAscii(0, "RIFF");
-  view.setUint32(4, 36, true);
+  view.setUint32(4, bytes.byteLength - 8, true);
   writeAscii(8, "WAVE");
   writeAscii(12, "fmt ");
   view.setUint32(16, 16, true);
   view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, 8_000, true);
-  view.setUint32(28, 16_000, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
+  view.setUint16(22, channelCount, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * channelCount * bytesPerSample, true);
+  view.setUint16(32, channelCount * bytesPerSample, true);
+  view.setUint16(34, bitsPerSample, true);
   writeAscii(36, "data");
-  view.setUint32(40, 0, true);
+  view.setUint32(40, dataLength, true);
   return new File([bytes], "黄金演示.wav", { type: "audio/wav" });
 }
 
@@ -59,6 +65,7 @@ export function SessionStart({ replayMode, initialMode }: SessionStartProps) {
     const form = new FormData();
     form.set("file", recording);
     form.set("title", goldenDemo ? "华东客户需求沟通" : recording.name.replace(/\.[^.]+$/, ""));
+    if (goldenDemo) form.set("replayScenario", "enterprise_budget_change");
 
     try {
       const response = await fetch("/api/sessions/import", { method: "POST", body: form });
@@ -78,8 +85,7 @@ export function SessionStart({ replayMode, initialMode }: SessionStartProps) {
           const event = JSON.parse(line) as ImportEvent;
           if (event.type === "session" && event.session?.sessionId && !navigated) {
             navigated = true;
-            const suffix = goldenDemo || replayMode ? "?replay=1" : "";
-            router.push(`/sessions/${encodeURIComponent(event.session.sessionId)}${suffix}`);
+            router.push(`/sessions/${encodeURIComponent(event.session.sessionId)}`);
           }
           if (event.type === "error" && !navigated) {
             throw new Error(event.error?.message ?? "录音处理失败");

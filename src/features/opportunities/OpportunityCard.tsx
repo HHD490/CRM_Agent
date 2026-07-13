@@ -183,7 +183,7 @@ export function OpportunityCard({
             ))}
           </ol>
         </details>
-        <button type="button" className="secondary-action" aria-disabled="true" title="纠错工具将在商机库模块提供">
+        <button type="button" className="secondary-action" disabled title="纠错工具将在商机库模块提供">
           编辑
         </button>
         <details className="more-actions">

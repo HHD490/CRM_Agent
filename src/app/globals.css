@@ -133,12 +133,30 @@ p {
   font-weight: 620;
 }
 
-.app-nav a {
+.app-nav a,
+.app-nav .nav-disabled {
   padding: 0.45rem 0;
 }
 
 .app-nav a:hover {
   color: var(--text);
+}
+
+.app-nav .nav-disabled {
+  color: color-mix(in srgb, var(--text-muted) 62%, transparent);
+  cursor: not-allowed;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
 .page-context,

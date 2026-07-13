@@ -125,12 +125,12 @@ describe.sequential("session and opportunity API routes", () => {
 
     await inRuntime(runtime, async () => {
       const created = await createSession(
-        request("/api/sessions", "POST", { sourceType: "replay", title: "客户沟通" }),
+        request("/api/sessions", "POST", { sourceType: "upload", title: "客户沟通" }),
       );
       expect(created.status).toBe(201);
       expect(await created.json()).toMatchObject({
         sessionId: "session-1",
-        sourceType: "replay",
+        sourceType: "upload",
         title: "客户沟通",
         domain: "general",
         domainMode: "auto",
@@ -164,6 +164,32 @@ describe.sequential("session and opportunity API routes", () => {
           manual_customer: "customer",
         },
       });
+    });
+  });
+
+  it("does not let ordinary JSON clients create replay-trusted sessions", async () => {
+    const runtime = testRuntime({ analyze: vi.fn() }, ["must-not-be-used"]);
+    await inRuntime(runtime, async () => {
+      const forgedReplay = await createSession(
+        request("/api/sessions", "POST", {
+          sourceType: "replay",
+          title: "伪造回放",
+        }),
+      );
+      expect(forgedReplay.status).toBe(400);
+      expect(await forgedReplay.json()).toEqual({
+        error: expect.objectContaining({ code: "validation_error", retryable: false }),
+      });
+
+      const forgedRoles = await createSession(
+        request("/api/sessions", "POST", {
+          sourceType: "upload",
+          title: "伪造角色",
+          speakerMap: { customer: "customer" },
+        }),
+      );
+      expect(forgedRoles.status).toBe(400);
+      expect(runtime.repositories.sessions.list()).toEqual([]);
     });
   });
 
