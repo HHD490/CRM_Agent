@@ -163,8 +163,18 @@ describe.sequential("opportunity correction routes", () => {
       expect.objectContaining({ id: "opp-split", fields: expect.objectContaining({ title: "独立 CRM 许可项目", productsServices: ["CRM"] }) }),
     ]));
     expect(repositories.events.listByOpportunity("opp-a").at(-1)).toMatchObject({
-      type: "opportunity_split", evidenceSegmentIds: ["seg-a"],
+      type: "opportunity_split",
+      evidenceSegmentIds: [],
+      newValue: expect.objectContaining({
+        evidenceAssignments: { "opp-a": [], "opp-split": ["seg-a"] },
+      }),
     });
+    const createdProjection = body.opportunities.find((item: { id: string }) => item.id === "opp-split");
+    const retainedProjection = body.opportunities.find((item: { id: string }) => item.id === "opp-a");
+    expect(createdProjection.evidence.direct.map((segment: { id: string }) => segment.id)).toEqual(["seg-a"]);
+    expect(createdProjection.evidence.inherited).toEqual([]);
+    expect(retainedProjection.evidence.direct).toEqual([]);
+    expect(retainedProjection.evidence.inherited.map((segment: { id: string }) => segment.id)).toEqual(["seg-a"]);
 
     for (const [bodyValue, status, code] of [
       [{ title: "空字段", fields: [], evidenceSegmentIds: ["seg-a"] }, 400, "validation_error"],
@@ -187,6 +197,33 @@ describe.sequential("opportunity correction routes", () => {
     ));
     expect(staleOpportunity.status).toBe(404);
     expect(await staleOpportunity.json()).toMatchObject({ error: { code: "not_found" } });
+  });
+
+  it("rejects split fields that contain only whitespace, empty arrays, or empty object leaves", async () => {
+    const { repositories, runtime } = seed(["must-not-create", "must-not-event"]);
+    const empty = opportunity("opp-empty", "空壳商机");
+    empty.fields.needSummary = "   ";
+    empty.fields.productsServices = [];
+    empty.fields.enterpriseSoftware = {
+      deploymentMode: null, userCount: null, subscriptionTerm: null,
+      integrations: [], migration: null, pocRequirement: null,
+    };
+    repositories.saveTransition("session-a", {
+      opportunities: [...repositories.opportunities.listBySession("session-a"), empty],
+      events: [{ id: "create-empty", opportunityId: "opp-empty", type: "opportunity_created", evidenceSegmentIds: ["seg-a"], actor: "ai", confidence: "high", timestamp: now }],
+      rejected: [], suppressedEvidenceSegmentIds: [],
+    });
+
+    const response = await withRuntime(runtime, () => splitOpportunityRoute(
+      request("/api/opportunities/opp-empty/split", {
+        title: "不应创建", fields: ["needSummary", "productsServices", "enterpriseSoftware.integrations"],
+        evidenceSegmentIds: ["seg-a"],
+      }),
+      params("opp-empty"),
+    ));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ error: { code: "opportunity_conflict" } });
+    expect(repositories.opportunities.get("must-not-create")).toBeNull();
   });
 
   it("keeps manual locks effective against later AI evidence", async () => {

@@ -9,7 +9,7 @@ import { GET } from "./route";
 
 const now = "2026-07-13T10:00:00.000Z";
 
-function opportunity(): Opportunity {
+function opportunity(fieldOverrides: Partial<Opportunity["fields"]> = {}): Opportunity {
   return {
     id: "opp-export",
     domain: "enterprise_software",
@@ -35,6 +35,7 @@ function opportunity(): Opportunity {
         pocRequirement: null,
       },
       equipmentProcurement: null,
+      ...fieldOverrides,
     },
     fieldConfidence: {
       title: "high", customerCompany: "high", contactPerson: null, needSummary: "high",
@@ -54,7 +55,7 @@ function opportunity(): Opportunity {
   };
 }
 
-function seededRuntime() {
+function seededRuntime(fieldOverrides: Partial<Opportunity["fields"]> = {}, segmentText = "预算是 50 万") {
   const repositories = createRepositories(createTestDatabase());
   repositories.sessions.create({
     id: "session-export", sourceType: "replay", title: "黄金演示", domain: "enterprise_software",
@@ -63,11 +64,11 @@ function seededRuntime() {
   });
   const segment: TranscriptSegment = {
     id: "segment-budget", sessionId: "session-export", speaker: "speaker_1", role: "unknown",
-    startMs: 1000, endMs: 2000, text: "预算是 50 万", isFinal: true, confidence: "high",
+    startMs: 1000, endMs: 2000, text: segmentText, isFinal: true, confidence: "high",
   };
   repositories.segments.insert(segment);
   repositories.saveTransition("session-export", {
-    opportunities: [opportunity()],
+    opportunities: [opportunity(fieldOverrides)],
     events: [{
       id: "event-create", opportunityId: "opp-export", type: "opportunity_created",
       evidenceSegmentIds: ["segment-budget"], actor: "ai", confidence: "high", timestamp: now,
@@ -108,6 +109,26 @@ describe("opportunity export", () => {
     expect(csv).toContain('"CRM, 企业版;数据迁移"');
     expect(csv).toContain("演示;技术评审");
     expect(csv).toContain("\r\n");
+  });
+
+  it("neutralizes spreadsheet formulas in canonical and transcript values before RFC4180 escaping", async () => {
+    const runtime = seededRuntime({
+      title: "=SUM(1,2)",
+      customerCompany: "  +cmd",
+      needSummary: "\t@payload",
+      productsServices: ["-danger", "safe"],
+      purchaseTiming: "\r=NOW()",
+    }, " @evidence()");
+    const response = await withRuntime(runtime, () =>
+      GET(new Request("http://test/api/exports/opportunities?format=csv")));
+    const csv = await response.text();
+
+    expect(csv).toContain('"\'=SUM(1,2)"');
+    expect(csv).toContain("'  +cmd");
+    expect(csv).toContain("'\t@payload");
+    expect(csv).toContain("'-danger;safe");
+    expect(csv).toContain("'\r=NOW()");
+    expect(csv).toContain("' @evidence()");
   });
 
   it("returns an empty export and rejects unknown formats with the common error shape", async () => {

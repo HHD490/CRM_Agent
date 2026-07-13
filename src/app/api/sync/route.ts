@@ -43,20 +43,29 @@ export async function POST(request: Request): Promise<Response> {
     if (!sessionId) throw new ApiRouteError(404, "not_found", `Opportunity not found: ${input.opportunityId}`);
     const recordId = `mock-crm:${input.opportunityId}`;
     const existing = app.repositories.sync.get(recordId);
-    if (!input.simulateFailure && existing?.status === "synced") {
+    const existingAudit = app.repositories.events.listByOpportunity(input.opportunityId).some(
+      (event) => event.type === "sync_status_changed"
+        && event.newValue !== null
+        && typeof event.newValue === "object"
+        && (event.newValue as { status?: unknown }).status === existing?.status
+        && (event.newValue as { externalId?: unknown }).externalId === existing?.externalId,
+    );
+    if (!input.simulateFailure && existing?.status === "synced" && existingAudit) {
       return Response.json(responseRecord(existing));
     }
 
     const failed = input.simulateFailure === true;
-    const record = app.repositories.sync.upsert({
-      id: recordId,
-      opportunityId: input.opportunityId,
-      target: "模拟 CRM 同步",
-      status: failed ? "failed" : "synced",
-      externalId: failed ? null : stableExternalId(input.opportunityId),
-      error: failed ? "模拟 CRM 同步失败，可安全重试" : null,
-      syncedAt: app.now(),
-    });
+    const record = existing?.status === "synced" && !failed
+      ? existing
+      : {
+          id: recordId,
+          opportunityId: input.opportunityId,
+          target: "模拟 CRM 同步",
+          status: failed ? "failed" : "synced",
+          externalId: failed ? null : stableExternalId(input.opportunityId),
+          error: failed ? "模拟 CRM 同步失败，可安全重试" : null,
+          syncedAt: app.now(),
+        };
     const event: OpportunityEvent = {
       id: app.idFactory(),
       opportunityId: input.opportunityId,
@@ -68,7 +77,7 @@ export async function POST(request: Request): Promise<Response> {
       oldValue: existing ? responseRecord(existing) : null,
       newValue: responseRecord(record),
     };
-    app.repositories.saveTransition(sessionId, {
+    app.repositories.saveSyncTransition(sessionId, record, {
       opportunities: app.repositories.opportunities.listBySession(sessionId),
       events: [event],
       rejected: [],

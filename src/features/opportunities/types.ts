@@ -17,6 +17,8 @@ export interface OpportunityEvidenceSnippet {
 
 export interface OpportunityEvidenceProjection {
   all: OpportunityEvidenceSnippet[];
+  direct: OpportunityEvidenceSnippet[];
+  inherited: OpportunityEvidenceSnippet[];
   byField: Partial<Record<OpportunityFieldKey, OpportunityEvidenceSnippet[]>>;
 }
 

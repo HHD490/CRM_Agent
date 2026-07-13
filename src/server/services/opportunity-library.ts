@@ -21,6 +21,17 @@ function splitChildren(event: OpportunityEvent): string[] {
   return stringArray((event.newValue as { opportunityIds?: unknown }).opportunityIds);
 }
 
+function splitEvidenceAssignments(event: OpportunityEvent): Record<string, string[]> {
+  if (event.type !== "opportunity_split" || !event.newValue || typeof event.newValue !== "object") {
+    return {};
+  }
+  const value = (event.newValue as { evidenceAssignments?: unknown }).evidenceAssignments;
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(
+    Object.entries(value).map(([opportunityId, segmentIds]) => [opportunityId, stringArray(segmentIds)]),
+  );
+}
+
 function historicalOpportunityIds(
   opportunityId: string,
   events: OpportunityEvent[],
@@ -72,11 +83,28 @@ export function buildOpportunityLibraryItems(runtime: AppRuntime): OpportunityLi
     return runtime.repositories.opportunities.listBySession(session.id).map((opportunity) => {
       const relatedIds = historicalOpportunityIds(opportunity.id, allEvents);
       const history = allEvents.filter((event) => relatedIds.has(event.opportunityId));
-      const allEvidenceIds = unique(history.flatMap((event) => event.evidenceSegmentIds));
+      const allEvidenceIds = unique(history.flatMap((event) => [
+        ...event.evidenceSegmentIds,
+        ...Object.values(splitEvidenceAssignments(event)).flat(),
+      ]));
       const all = allEvidenceIds.flatMap((id) => {
         const segment = segmentById.get(id);
         return segment ? [segment] : [];
       });
+      const assignedDirectIds = history.flatMap((event) =>
+        splitEvidenceAssignments(event)[opportunity.id] ?? []);
+      const assignedAwayIds = history.flatMap((event) => {
+        if (event.type !== "opportunity_split" || event.opportunityId !== opportunity.id) return [];
+        return Object.entries(splitEvidenceAssignments(event)).flatMap(([targetId, ids]) =>
+          targetId === opportunity.id ? [] : ids);
+      });
+      const directIds = new Set(unique([
+        ...history.flatMap((event) => event.opportunityId === opportunity.id ? event.evidenceSegmentIds : []),
+        ...assignedDirectIds,
+      ]));
+      for (const id of assignedAwayIds) directIds.delete(id);
+      const direct = all.filter(({ id }) => directIds.has(id));
+      const inherited = all.filter(({ id }) => !directIds.has(id));
       const byField: Partial<Record<OpportunityFieldKey, OpportunityEvidenceSnippet[]>> = {};
       for (const event of history) {
         if (!("field" in event) || !event.field || event.evidenceSegmentIds.length === 0) continue;
@@ -100,7 +128,7 @@ export function buildOpportunityLibraryItems(runtime: AppRuntime): OpportunityLi
           sourceType: session.sourceType,
           createdAt: session.createdAt,
         },
-        evidence: { all, byField },
+        evidence: { all, direct, inherited, byField },
         history,
       };
     });

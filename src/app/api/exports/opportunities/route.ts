@@ -12,7 +12,10 @@ function jsonExport() {
 }
 
 function csvValue(value: unknown): string {
-  const text = value === null || value === undefined ? "" : String(value);
+  const serialized = value === null || value === undefined ? "" : String(value);
+  const text = /^\s*[=+\-@]/.test(serialized) || /^[ \f\v]*[\t\r]/.test(serialized)
+    ? `'${serialized}`
+    : serialized;
   return /[",\r\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
@@ -22,7 +25,7 @@ function csvExport(): string {
     "contactPerson", "needSummary", "productsServices", "budgetRaw", "budgetAmountMin",
     "budgetAmountMax", "budgetCurrency", "purchaseTiming", "stage", "purchaseIntent",
     "decisionMakers", "nextActions", "owner", "possibleDuplicate", "needsReviewFields",
-    "evidenceSegmentIds",
+    "evidenceSegmentIds", "evidenceText",
   ];
   const rows = buildOpportunityLibraryItems(getRuntime()).map((item) => [
     item.id,
@@ -47,6 +50,7 @@ function csvExport(): string {
     item.possibleDuplicate,
     item.needsReviewFields.join(";"),
     item.evidence.all.map(({ id }) => id).join(";"),
+    item.evidence.all.map(({ text }) => text).join(";"),
   ]);
   return [headers, ...rows].map((row) => row.map(csvValue).join(",")).join("\r\n") + "\r\n";
 }

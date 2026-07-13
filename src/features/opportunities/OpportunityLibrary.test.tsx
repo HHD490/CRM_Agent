@@ -106,6 +106,16 @@ function item(overrides: Partial<OpportunityLibraryItem> = {}): OpportunityLibra
         text: "预算调整到 50 万",
         confidence: "high",
       }],
+      direct: [{
+        id: "segment-budget",
+        speaker: "speaker-1",
+        role: "customer",
+        startMs: 79_000,
+        endMs: 86_000,
+        text: "预算调整到 50 万",
+        confidence: "high",
+      }],
+      inherited: [],
       byField: {
         budget: [{
           id: "segment-budget",
@@ -226,6 +236,25 @@ describe("OpportunityLibrary", () => {
         }),
       },
     ]);
+  });
+
+  it("does not offer whitespace, empty arrays, or empty domain leaves as split fields", () => {
+    const emptyShell = item({
+      fields: {
+        ...item().fields,
+        needSummary: "   ",
+        productsServices: [],
+        enterpriseSoftware: {
+          deploymentMode: null, userCount: null, subscriptionTerm: null,
+          integrations: [], migration: null, pocRequirement: null,
+        },
+      },
+    });
+    render(<OpportunityLibrary initialItems={[emptyShell]} initialOpportunityId="opp-main" initialAction="split" />);
+    const splitRegion = screen.getByRole("group", { name: "拆分商机" });
+    expect(within(splitRegion).queryByRole("checkbox", { name: /需求摘要/ })).not.toBeInTheDocument();
+    expect(within(splitRegion).queryByRole("checkbox", { name: /产品.*服务/ })).not.toBeInTheDocument();
+    expect(within(splitRegion).queryByRole("checkbox", { name: /集成系统/ })).not.toBeInTheDocument();
   });
 
   it("removes an undone active card after the server persists the undo", async () => {

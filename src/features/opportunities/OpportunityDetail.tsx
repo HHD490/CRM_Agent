@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 
 import type { OpportunityFieldKey, OpportunitySuggestionFields } from "@/lib/domain/types";
+import { isPopulatedFieldValue } from "@/lib/domain/field-values";
 
 import type { OpportunityLibraryItem } from "./types";
 
@@ -142,7 +143,7 @@ export function OpportunityDetail({
   const [splitEvidence, setSplitEvidence] = useState<string[]>([]);
 
   const fields = useMemo(() => displayedFields(item), [item]);
-  const splitCandidates = fields.filter(({ key, value }) => key !== "title" && value !== null && value !== undefined);
+  const splitCandidates = fields.filter(({ key, value }) => key !== "title" && isPopulatedFieldValue(value));
 
   async function mutate(url: string, init: RequestInit) {
     setBusy(true);
@@ -222,16 +223,33 @@ export function OpportunityDetail({
 
       <section className="detail-section" aria-labelledby={`evidence-${item.id}`}>
         <h3 id={`evidence-${item.id}`}>原文证据</h3>
-        {item.evidence.all.length === 0 ? <p className="empty-row">暂无可定位证据。</p> : (
+        {item.evidence.all.length === 0 ? <p className="empty-row">暂无可定位证据。</p> : null}
+        {item.evidence.direct.length > 0 ? (
+          <>
+            <h4>直接归属证据</h4>
+            <ol className="evidence-list">
+              {item.evidence.direct.map((segment) => (
+                <li key={segment.id}>
+                  <span>{segment.role === "customer" ? "客户" : segment.role === "sales" ? "销售" : "未映射"} · {Math.floor(segment.startMs / 1000)}s</span>
+                  <p>{segment.text}</p>
+                </li>
+              ))}
+            </ol>
+          </>
+        ) : null}
+        {item.evidence.inherited.length > 0 ? (
+          <>
+            <h4>继承历史证据（不直接归属当前商机）</h4>
           <ol className="evidence-list">
-            {item.evidence.all.map((segment) => (
+            {item.evidence.inherited.map((segment) => (
               <li key={segment.id}>
                 <span>{segment.role === "customer" ? "客户" : segment.role === "sales" ? "销售" : "未映射"} · {Math.floor(segment.startMs / 1000)}s</span>
                 <p>{segment.text}</p>
               </li>
             ))}
           </ol>
-        )}
+          </>
+        ) : null}
       </section>
 
       <section className="detail-section" aria-labelledby={`history-${item.id}`}>
@@ -288,7 +306,7 @@ export function OpportunityDetail({
             {splitCandidates.map(({ key, value }) => <label key={key}><input type="checkbox" checked={splitFields.includes(key)} onChange={(event) => setSplitFields((current) => event.target.checked ? [...current, key] : current.filter((field) => field !== key))} />{fieldLabels[key] ?? key}：{valueText(value)}</label>)}
           </div>
           <div className="choice-list" aria-label="选择新商机证据">
-            {item.evidence.all.map((segment) => <label key={segment.id}><input type="checkbox" checked={splitEvidence.includes(segment.id)} onChange={(event) => setSplitEvidence((current) => event.target.checked ? [...current, segment.id] : current.filter((id) => id !== segment.id))} />{segment.text}</label>)}
+            {item.evidence.direct.map((segment) => <label key={segment.id}><input type="checkbox" checked={splitEvidence.includes(segment.id)} onChange={(event) => setSplitEvidence((current) => event.target.checked ? [...current, segment.id] : current.filter((id) => id !== segment.id))} />{segment.text}</label>)}
           </div>
           <button type="button" className="primary-action" disabled={busy || !splitTitle.trim() || splitFields.length === 0 || splitEvidence.length === 0} onClick={() => mutate(`/api/opportunities/${encodeURIComponent(item.id)}/split`, {
             method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ title: splitTitle.trim(), fields: splitFields, evidenceSegmentIds: splitEvidence }),

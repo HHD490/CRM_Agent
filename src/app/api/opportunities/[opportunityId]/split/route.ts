@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { opportunityFieldKeySchema } from "@/lib/domain/schemas";
+import { isPopulatedFieldValue } from "@/lib/domain/field-values";
 import { splitOpportunity } from "@/lib/domain/state-manager";
 import { ApiRouteError, findOpportunityOwner, handleApi, parseJson } from "@/server/services/api";
 import { opportunityFieldValue, splitOpportunitySnapshots } from "@/server/services/opportunity-corrections";
@@ -45,11 +46,11 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       }
     }
     const libraryItem = findOpportunityLibraryItem(app, opportunityId);
-    const relatedEvidence = new Set(libraryItem?.evidence.all.map(({ id }) => id) ?? []);
+    const relatedEvidence = new Set(libraryItem?.evidence.direct.map(({ id }) => id) ?? []);
     if (input.evidenceSegmentIds.some((id) => !relatedEvidence.has(id))) {
       throw new ApiRouteError(409, "opportunity_conflict", "Split evidence must already be linked to this opportunity");
     }
-    if (input.fields.some((field) => opportunityFieldValue(source, field) === null)) {
+    if (input.fields.some((field) => !isPopulatedFieldValue(opportunityFieldValue(source, field)))) {
       throw new ApiRouteError(409, "opportunity_conflict", "Only populated canonical fields can be split");
     }
 
@@ -73,7 +74,17 @@ export async function POST(request: Request, context: RouteContext): Promise<Res
       ...transition,
       events: transition.events.map((event) =>
         event.type === "opportunity_split"
-          ? { ...event, evidenceSegmentIds: input.evidenceSegmentIds }
+          ? {
+              ...event,
+              evidenceSegmentIds: [],
+              newValue: {
+                ...(event.newValue && typeof event.newValue === "object" ? event.newValue : {}),
+                evidenceAssignments: {
+                  [opportunityId]: [],
+                  [newOpportunityId]: input.evidenceSegmentIds,
+                },
+              },
+            }
           : event),
     };
     app.repositories.saveTransition(sessionId, evidencedTransition);

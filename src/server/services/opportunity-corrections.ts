@@ -4,6 +4,7 @@ import type {
   OpportunityFieldKey,
   OpportunityFields,
 } from "@/lib/domain/types";
+import { isPopulatedFieldValue } from "@/lib/domain/field-values";
 
 export const opportunityFieldKeys: readonly OpportunityFieldKey[] = [
   "title",
@@ -191,7 +192,7 @@ export function splitOpportunitySnapshots(
   createdFields.title = title;
 
   const remaining = opportunityFieldKeys.filter(
-    (field) => field !== "title" && !selected.has(field) && opportunityFieldValue(source, field) !== null,
+    (field) => field !== "title" && !selected.has(field) && isPopulatedFieldValue(opportunityFieldValue(source, field)),
   );
   return {
     retained: {

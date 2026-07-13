@@ -87,6 +87,39 @@ describe.sequential("simulated CRM sync route", () => {
     expect(runtime.repositories.sync.listByOpportunity("opp-sync")).toHaveLength(1);
   });
 
+  it("rolls back the sync record when its audit event conflicts, then retries atomically", async () => {
+    const runtime = seededRuntime(["create-sync"]);
+    const failed = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(failed.status).toBe(500);
+    expect(runtime.repositories.sync.listByOpportunity("opp-sync")).toEqual([]);
+    expect(runtime.repositories.events.listByOpportunity("opp-sync").map(({ type }) => type)).toEqual([
+      "opportunity_created",
+    ]);
+
+    const retried = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(retried.status).toBe(200);
+    expect(runtime.repositories.sync.listByOpportunity("opp-sync")).toHaveLength(1);
+    const persistedTypes = runtime.repositories.events.listByOpportunity("opp-sync").map(({ type }) => type);
+    expect(persistedTypes).toHaveLength(2);
+    expect(persistedTypes).toEqual(expect.arrayContaining([
+      "opportunity_created", "sync_status_changed",
+    ]));
+  });
+
+  it("repairs a pre-existing synced record that has no audit history instead of returning early", async () => {
+    const runtime = seededRuntime(["repair-event"]);
+    runtime.repositories.sync.upsert({
+      id: "mock-crm:opp-sync", opportunityId: "opp-sync", target: "模拟 CRM 同步",
+      status: "synced", externalId: "CRM-OPP-10021", error: null, syncedAt: now,
+    });
+
+    const response = await withRuntime(runtime, () => POST(request({ opportunityId: "opp-sync" })));
+    expect(response.status).toBe(200);
+    expect(runtime.repositories.events.listByOpportunity("opp-sync")).toEqual(expect.arrayContaining([
+      expect.objectContaining({ type: "sync_status_changed", id: "repair-event" }),
+    ]));
+  });
+
   it("rejects missing or stale opportunity IDs with the common API shape", async () => {
     const runtime = seededRuntime();
     for (const [body, status, code] of [

@@ -578,6 +578,32 @@ export function createRepositories(database: AppDatabase) {
     });
   }
 
+  function saveSyncTransition(
+    sessionId: string,
+    input: SyncRecord,
+    transition: TransitionResult,
+  ): SyncRecord {
+    const record = syncRecordSchema.parse(input);
+    database.transaction((tx) => {
+      tx.insert(syncRecords)
+        .values(record)
+        .onConflictDoUpdate({
+          target: syncRecords.id,
+          set: {
+            opportunityId: record.opportunityId,
+            target: record.target,
+            status: record.status,
+            externalId: record.externalId,
+            error: record.error,
+            syncedAt: record.syncedAt,
+          },
+        })
+        .run();
+      persistTransition(tx, sessionId, transition);
+    });
+    return record;
+  }
+
   function commitAnalysis(sessionId: string, commit: AnalysisCommit): void {
     const rollingSummary = z.string().parse(commit.rollingSummary);
     const domain = commit.domain === undefined ? undefined : domainSchema.parse(commit.domain);
@@ -618,6 +644,7 @@ export function createRepositories(database: AppDatabase) {
     suppressedEvidence: suppressedEvidenceRepository,
     sync: syncRepository,
     saveTransition,
+    saveSyncTransition,
     commitAnalysis,
   };
 }
