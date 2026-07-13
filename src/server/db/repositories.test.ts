@@ -350,6 +350,32 @@ it("returns every list in deterministic timestamp and ID order", () => {
     "event-a",
     "event-b",
   ]);
+  expect(repositories.events.idsBySession("session-b")).toEqual([
+    "event-a",
+    "event-b",
+  ]);
+});
+
+it("builds analysis input with transcript roles from the current speaker map", () => {
+  const repositories = createRepositories(createTestDatabase());
+  repositories.sessions.create(session("session-1", "2026-07-13T00:00:00.000Z"));
+  repositories.segments.insert({
+    ...segment("segment-1", 100),
+    speaker: "buyer",
+    role: "unknown",
+  });
+
+  repositories.sessions.setSpeakerMap("session-1", { buyer: "customer" });
+
+  expect(repositories.sessions.analysisInput("session-1")).toMatchObject({
+    domain: "general",
+    domainMode: "auto",
+    rollingSummary: "客户需要 CRM",
+    segments: [{ id: "segment-1", role: "customer" }],
+    opportunities: [],
+    suppressedEvidenceIds: [],
+  });
+  expect(repositories.sessions.analysisInput("missing")).toBeNull();
 });
 
 it("exposes session analysis/audio/speaker fields and sync record persistence", () => {

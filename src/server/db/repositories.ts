@@ -62,6 +62,14 @@ const syncRecordSchema = z
 export type SessionRecord = z.infer<typeof sessionSchema>;
 export type SyncRecord = z.infer<typeof syncRecordSchema>;
 export type OpportunityProjection = Opportunity & { possibleDuplicate: boolean };
+export interface SessionAnalysisInput {
+  domain: DomainId;
+  domainMode: "auto" | "manual";
+  rollingSummary: string;
+  segments: TranscriptSegment[];
+  opportunities: OpportunityProjection[];
+  suppressedEvidenceIds: string[];
+}
 
 function parseJson(value: string): unknown {
   return JSON.parse(value) as unknown;
@@ -180,12 +188,17 @@ export function createRepositories(database: AppDatabase) {
         .run();
     },
 
-    analysisInput(sessionId: string) {
+    analysisInput(sessionId: string): SessionAnalysisInput | null {
       const session = sessionsRepository.get(sessionId);
       if (!session) return null;
       return {
-        ...session,
-        segments: segmentsRepository.listBySession(sessionId),
+        domain: session.domain,
+        domainMode: session.domainMode,
+        rollingSummary: session.rollingSummary,
+        segments: segmentsRepository.listBySession(sessionId).map((segment) => ({
+          ...segment,
+          role: session.speakerMap[segment.speaker] ?? "unknown",
+        })),
         opportunities: opportunitiesRepository.listBySession(sessionId),
         suppressedEvidenceIds: suppressedEvidenceRepository.listBySession(sessionId),
       };
@@ -268,6 +281,10 @@ export function createRepositories(database: AppDatabase) {
         .orderBy(asc(opportunityEvents.timestamp), asc(opportunityEvents.id))
         .all()
         .map(toEvent);
+    },
+
+    idsBySession(sessionId: string): string[] {
+      return eventsRepository.listBySession(sessionId).map(({ id }) => id);
     },
   };
 
