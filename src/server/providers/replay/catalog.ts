@@ -3,13 +3,17 @@ import type {
   OpportunitySuggestion,
   TranscriptSegment,
 } from "@/lib/domain/types";
-import type { ReplayAnalysisCatalog } from "@/server/providers/analyzer/replay-analyzer";
+import type {
+  ReplayAnalysisCatalog,
+  ReplayOpportunityAliasCatalog,
+} from "@/server/providers/analyzer/replay-analyzer";
 import type { TranscriptEvent } from "@/server/providers/stt/types";
 
 export interface ReplayScenario {
   segments: TranscriptSegment[];
   transcriptEvents: TranscriptEvent[];
   analysisBySegmentId: ReplayAnalysisCatalog;
+  opportunityAliases: ReplayOpportunityAliasCatalog;
 }
 
 function deepFreeze<Value>(value: Value): Value {
@@ -138,6 +142,13 @@ const enterprise50Incremental: AnalysisResult = {
 
 const enterpriseBudgetChange: ReplayScenario = {
   segments: enterpriseSegments,
+  opportunityAliases: {
+    "opportunity-1": {
+      title: "私有化 CRM 采购",
+      productsServices: ["CRM"],
+      enterpriseSoftware: { deploymentMode: "私有化" },
+    },
+  },
   transcriptEvents: [
     { type: "partial", text: "我们大约有三十万预算", segmentId: null },
     { type: "final", segment: enterpriseSegments[0]! },
@@ -202,6 +213,7 @@ const salesIntroductionResult: AnalysisResult = {
 
 const salesOnlyIntroduction: ReplayScenario = {
   segments: salesSegments,
+  opportunityAliases: {},
   transcriptEvents: [
     { type: "partial", text: "我们提供私有化 CRM", segmentId: null },
     { type: "final", segment: salesSegments[0]! },

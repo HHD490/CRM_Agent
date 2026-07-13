@@ -16,6 +16,7 @@ import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import type { SttProvider, TranscriptEvent } from "@/server/providers/stt/types";
 import { LocalAudioStore } from "@/server/storage/audio-store";
+import { createProviders } from "@/server/services/provider-factory";
 import { createRuntime, withRuntime } from "@/server/services/runtime";
 import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
 import { createTestDatabase } from "@/test/support/test-database";
@@ -343,6 +344,61 @@ describe.sequential("recording import route", () => {
         opportunities: [expect.objectContaining({ id: "opportunity-1" })],
       },
     });
+  });
+
+  it("finishes a full replay import when runtime opportunity ids are not fixture ids", async () => {
+    vi.stubEnv("AI_MODE", "replay");
+    vi.stubEnv("REPLAY_SCENARIO", "enterprise_budget_change");
+    const scenario = goldenScenarios.enterpriseBudgetChange;
+    const providers = createProviders({
+      aiMode: "replay",
+      replayScenario: scenario,
+    });
+    const runtime = await testRuntime({
+      stt: providers.stt,
+      analyzer: providers.analyzer,
+      ids: [],
+    });
+
+    const request = await importRequest(wavWithDeclaredDuration(9), {
+      replayScenario: "enterprise_budget_change",
+    });
+    const response = await withRuntime(runtime, () => importRecording(request));
+    const events = await lines(response);
+
+    expect(response.status).toBe(200);
+    expect(events.at(-1)).toMatchObject({
+      type: "complete",
+      session: {
+        sourceType: "replay",
+        status: "ended",
+        transcript: [
+          expect.objectContaining({ analysisStatus: "completed" }),
+          expect.objectContaining({ analysisStatus: "completed" }),
+        ],
+        opportunities: [
+          expect.objectContaining({
+            fields: expect.objectContaining({
+              budget: expect.objectContaining({ raw: "五十万", amountMin: 500_000 }),
+            }),
+          }),
+        ],
+        events: expect.arrayContaining([
+          expect.objectContaining({ type: "opportunity_created" }),
+          expect.objectContaining({
+            type: "field_updated",
+            field: "budget",
+            oldValue: expect.objectContaining({ amountMin: 300_000 }),
+            newValue: expect.objectContaining({ amountMin: 500_000 }),
+          }),
+        ]),
+      },
+    });
+    const complete = events.at(-1) as {
+      session: { opportunities: Array<{ id: string }> };
+    };
+    expect(complete.session.opportunities).toHaveLength(1);
+    expect(complete.session.opportunities[0]?.id).not.toBe("opportunity-1");
   });
 
   it("rejects replay trust markers outside replay mode before durable state", async () => {

@@ -51,6 +51,7 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
       stt: new ReplaySttProvider(input.replayScenario.transcriptEvents),
       analyzer: new ReplayOpportunityAnalyzer(
         input.replayScenario.analysisBySegmentId,
+        input.replayScenario.opportunityAliases,
       ),
     };
   }
