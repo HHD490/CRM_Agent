@@ -361,6 +361,138 @@ describe("useRealtimeTranscription", () => {
     expect(harness.peers.at(-1)?.closed).toBe(true);
   });
 
+  it("does not apply an old in-flight segment to a newly rendered session", async () => {
+    vi.useFakeTimers();
+    const oldSegment = deferred<Response>();
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/segments")) {
+        const body = JSON.parse(String(init?.body)) as { sessionId: string };
+        return body.sessionId === "session-old"
+          ? oldSegment.promise
+          : response({ marker: "new-segment" });
+      }
+      return response({ marker: "other" });
+    });
+    const harness = createHarness({ fetch });
+    const oldApplied: Array<{ sequence: number; projection: unknown }> = [];
+    const newApplied: Array<{ sequence: number; projection: unknown }> = [];
+    const initialProps: { sessionId: string; target: "old" | "new" } = {
+      sessionId: "session-old",
+      target: "old",
+    };
+    const hook = renderHook(
+      ({ sessionId, target }: { sessionId: string; target: "old" | "new" }) =>
+        useRealtimeTranscription({
+          sessionId,
+          environment: harness.environment,
+          onProjection: ({ sequence, projection }) => {
+            (target === "old" ? oldApplied : newApplied).push({ sequence, projection });
+          },
+        }),
+      { initialProps },
+    );
+    await act(() => hook.result.current.start());
+    act(() => emitCompleted(harness.peers[0]!, "old-item", "旧会话完成文本"));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(segmentCalls(fetch)).toHaveLength(1);
+
+    hook.rerender({ sessionId: "session-new", target: "new" });
+    await flushMicrotasks();
+    await act(() => hook.result.current.start());
+    oldSegment.resolve(response({ marker: "old-segment" }));
+    await flushMicrotasks();
+    expect(oldApplied).toEqual([]);
+    expect(newApplied).toEqual([]);
+    expect(hook.result.current.status).toBe("connected");
+    expect(hook.result.current.error).toBeNull();
+
+    act(() => emitCompleted(harness.peers.at(-1)!, "new-item", "新会话完成文本"));
+    await act(() => vi.advanceTimersByTimeAsync(1_500));
+    await flushMicrotasks();
+    expect(newApplied).toEqual([
+      { sequence: 1, projection: { marker: "new-segment" } },
+    ]);
+  });
+
+  it("does not apply an old mapping projection after the session changes", async () => {
+    const oldReconcile = deferred<Response>();
+    const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (init?.method === "PATCH") return response({ marker: "old-patch" });
+      if (url.endsWith("/reconcile")) return oldReconcile.promise;
+      return response({ marker: "other" });
+    });
+    const harness = createHarness({ fetch });
+    const newApplied: unknown[] = [];
+    const initialProps: { sessionId: string; capture: boolean } = {
+      sessionId: "session-old",
+      capture: false,
+    };
+    const hook = renderHook(
+      ({ sessionId, capture }) => useRealtimeTranscription({
+        sessionId,
+        environment: harness.environment,
+        onProjection: capture ? (update) => newApplied.push(update) : undefined,
+      }),
+      { initialProps },
+    );
+    await act(() => hook.result.current.start());
+    let mapping!: Promise<void>;
+    act(() => {
+      mapping = hook.result.current.updateSpeakerMap({ manual_customer: "customer" });
+    });
+    await flushMicrotasks();
+    hook.rerender({ sessionId: "session-new", capture: true });
+    await flushMicrotasks();
+    await act(() => hook.result.current.start());
+
+    oldReconcile.resolve(response({ marker: "old-mapping" }));
+    await act(async () => mapping);
+    expect(newApplied).toEqual([]);
+    expect(hook.result.current.status).toBe("connected");
+  });
+
+  it("does not apply an old final reconcile error after the session changes", async () => {
+    const oldReconcile = deferred<Response>();
+    const fetch = vi.fn(async (input: RequestInfo | URL): Promise<Response> => {
+      const url = String(input);
+      if (url.endsWith("/realtime/call")) return response("answer");
+      if (url.endsWith("/reconcile")) return oldReconcile.promise;
+      return response({ marker: "other" });
+    });
+    const harness = createHarness({ fetch });
+    const newApplied: unknown[] = [];
+    const initialProps: { sessionId: string; capture: boolean } = {
+      sessionId: "session-old",
+      capture: false,
+    };
+    const hook = renderHook(
+      ({ sessionId, capture }) => useRealtimeTranscription({
+        sessionId,
+        environment: harness.environment,
+        onProjection: capture ? (update) => newApplied.push(update) : undefined,
+      }),
+      { initialProps },
+    );
+    await act(() => hook.result.current.start());
+    let stopping!: Promise<void>;
+    act(() => { stopping = hook.result.current.stop(); });
+    await flushMicrotasks();
+    hook.rerender({ sessionId: "session-new", capture: true });
+    await flushMicrotasks();
+    await act(() => hook.result.current.start());
+
+    oldReconcile.resolve(response({ error: {} }, 500));
+    await act(async () => stopping);
+    expect(newApplied).toEqual([]);
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.status).toBe("connected");
+  });
+
   it("shows current partial events but posts only completed items after 1.5 seconds", async () => {
     vi.useFakeTimers();
     let now = 10_000;

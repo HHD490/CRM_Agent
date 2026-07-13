@@ -84,6 +84,11 @@ interface PendingCompletion {
   cancelled: boolean;
 }
 
+interface MutationOwner {
+  sessionId: string;
+  epoch: number;
+}
+
 function errorMessage(prefix: string): string {
   return `${prefix}；已保留转写和商机结果`;
 }
@@ -110,7 +115,9 @@ export function useRealtimeTranscription({
   const [defaultEnvironment] = useState(browserEnvironment);
   const environmentRef = useLatest(environment ?? defaultEnvironment);
   const onProjectionRef = useLatest(onProjection);
+  const sessionIdRef = useLatest(sessionId);
   const mountedRef = useRef(true);
+  const sessionEpochRef = useRef(0);
   const statusRef = useRef<RealtimeStatus>("idle");
   const activeSpeakerRef = useRef<ActiveSpeaker>("customer");
   const resourcesRef = useRef<ActiveResources | null>(null);
@@ -137,12 +144,24 @@ export function useRealtimeTranscription({
     setError((current) => current ? `${current}；${message}` : message);
   }, []);
 
+  const isCurrentMutationOwner = useCallback((owner: MutationOwner) =>
+    mountedRef.current &&
+    sessionEpochRef.current === owner.epoch &&
+    sessionIdRef.current === owner.sessionId,
+  [sessionIdRef]);
+
+  const appendOwnedError = useCallback((owner: MutationOwner, message: string) => {
+    if (isCurrentMutationOwner(owner)) appendError(message);
+  }, [appendError, isCurrentMutationOwner]);
+
   const applyProjection = useCallback((
+    owner: MutationOwner,
     projection: unknown,
-    sequence: number,
     itemId: string | null,
     finalizedAtMs: number,
   ) => {
+    if (!isCurrentMutationOwner(owner)) return;
+    const sequence = ++sequenceRef.current;
     if (sequence < lastAppliedSequenceRef.current) return;
     lastAppliedSequenceRef.current = sequence;
     onProjectionRef.current?.({
@@ -153,7 +172,7 @@ export function useRealtimeTranscription({
       finalizedAt: new Date(finalizedAtMs).toISOString(),
       projectionReceivedAt: new Date(environmentRef.current.now()).toISOString(),
     });
-  }, [environmentRef, onProjectionRef]);
+  }, [environmentRef, isCurrentMutationOwner, onProjectionRef]);
 
   const enqueueMutation = useCallback(<Value,>(
     mutation: () => Promise<Value>,
@@ -167,6 +186,11 @@ export function useRealtimeTranscription({
   }, []);
 
   const queueCompletion = useCallback((entry: QueuedCompletion) => {
+    const owner: MutationOwner = {
+      sessionId,
+      epoch: sessionEpochRef.current,
+    };
+    const mutationEnvironment = environmentRef.current;
     let release!: () => void;
     const ready = new Promise<void>((resolve) => { release = resolve; });
     const pending: PendingCompletion = {
@@ -179,7 +203,9 @@ export function useRealtimeTranscription({
     pendingRef.current.set(entry.itemId, pending);
     void enqueueMutation(async () => {
       await pending.ready;
-      pendingRef.current.delete(entry.itemId);
+      if (pendingRef.current.get(entry.itemId) === pending) {
+        pendingRef.current.delete(entry.itemId);
+      }
       if (pending.cancelled) return;
       const segment = {
         id: realtimeSegmentId(sessionId, entry.itemId),
@@ -193,7 +219,7 @@ export function useRealtimeTranscription({
         confidence: null,
       };
       try {
-        const response = await environmentRef.current.fetch(
+        const response = await mutationEnvironment.fetch(
           `/api/sessions/${encodeURIComponent(sessionId)}/segments`,
           {
             method: "POST",
@@ -204,16 +230,16 @@ export function useRealtimeTranscription({
         if (!response.ok) throw new Error("segment persistence failed");
         const projection: unknown = await response.json();
         applyProjection(
+          owner,
           projection,
-          ++sequenceRef.current,
           entry.itemId,
           entry.finalizedAtMs,
         );
       } catch {
-        appendError(errorMessage("稳定转写保存失败"));
+        appendOwnedError(owner, errorMessage("稳定转写保存失败"));
       }
     });
-  }, [appendError, applyProjection, enqueueMutation, environmentRef, sessionId]);
+  }, [appendOwnedError, applyProjection, enqueueMutation, environmentRef, sessionId]);
 
   const stopRecorder = useCallback(async (recorder: RealtimeMediaRecorder) => {
     if (recorder.state === "inactive") return;
@@ -492,6 +518,10 @@ export function useRealtimeTranscription({
   ]);
 
   const stop = useCallback(async () => {
+    const owner: MutationOwner = {
+      sessionId,
+      epoch: sessionEpochRef.current,
+    };
     const generation = ++connectionGenerationRef.current;
     updateStatus("stopping");
     await cleanupConnection();
@@ -501,73 +531,88 @@ export function useRealtimeTranscription({
       clearTimeout(timer);
       pending.release();
     }
+    const mutationEnvironment = environmentRef.current;
+    const recordedAudio = recordedChunksRef.current.length > 0
+      ? new Blob(recordedChunksRef.current, { type: recordedMimeRef.current })
+      : null;
     await enqueueMutation(async () => {
-      const env = environmentRef.current;
-      if (recordedChunksRef.current.length > 0) {
-        const audio = new Blob(recordedChunksRef.current, { type: recordedMimeRef.current });
+      if (recordedAudio) {
         try {
-          const response = await env.fetch(`/api/sessions/${encodeURIComponent(sessionId)}/audio`, {
+          const response = await mutationEnvironment.fetch(`/api/sessions/${encodeURIComponent(sessionId)}/audio`, {
             method: "PUT",
-            headers: { "Content-Type": audio.type || "audio/webm" },
-            body: audio,
+            headers: { "Content-Type": recordedAudio.type || "audio/webm" },
+            body: recordedAudio,
           });
           if (!response.ok) throw new Error("audio upload failed");
         } catch {
-          appendError(errorMessage("音频证据不可用"));
+          appendOwnedError(owner, errorMessage("音频证据不可用"));
         }
       }
 
       try {
-        const finalizedAtMs = env.now();
-        const response = await env.fetch(
+        const finalizedAtMs = mutationEnvironment.now();
+        const response = await mutationEnvironment.fetch(
           `/api/sessions/${encodeURIComponent(sessionId)}/reconcile`,
           { method: "POST" },
         );
         if (!response.ok) throw new Error("reconciliation failed");
         const projection: unknown = await response.json();
-        applyProjection(projection, ++sequenceRef.current, null, finalizedAtMs);
+        applyProjection(owner, projection, null, finalizedAtMs);
       } catch {
-        appendError(errorMessage("会话收口失败"));
+        appendOwnedError(owner, errorMessage("会话收口失败"));
       }
     });
     if (
       mountedRef.current &&
+      isCurrentMutationOwner(owner) &&
       connectionGenerationRef.current === generation
     ) updateStatus("stopped");
   }, [
-    appendError,
+    appendOwnedError,
     applyProjection,
     cleanupConnection,
     enqueueMutation,
     environmentRef,
+    isCurrentMutationOwner,
     sessionId,
     updateStatus,
   ]);
 
   const updateSpeakerMap = useCallback(async (
     next: Record<string, "sales" | "customer" | "unknown">,
-  ) => enqueueMutation(async () => {
-    const env = environmentRef.current;
-    const patch = await env.fetch(`/api/sessions/${encodeURIComponent(sessionId)}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ speakerMap: next }),
+  ) => {
+    const owner: MutationOwner = {
+      sessionId,
+      epoch: sessionEpochRef.current,
+    };
+    const mutationEnvironment = environmentRef.current;
+    return enqueueMutation(async () => {
+      const patch = await mutationEnvironment.fetch(
+        `/api/sessions/${encodeURIComponent(sessionId)}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ speakerMap: next }),
+        },
+      );
+      if (!patch.ok) throw new Error("speaker mapping update failed");
+      const response = await mutationEnvironment.fetch(
+        `/api/sessions/${encodeURIComponent(sessionId)}/reconcile`,
+        { method: "POST" },
+      );
+      if (!response.ok) throw new Error("speaker mapping reconciliation failed");
+      const projection: unknown = await response.json();
+      const timestamp = mutationEnvironment.now();
+      applyProjection(owner, projection, null, timestamp);
     });
-    if (!patch.ok) throw new Error("speaker mapping update failed");
-    const response = await env.fetch(`/api/sessions/${encodeURIComponent(sessionId)}/reconcile`, {
-      method: "POST",
-    });
-    if (!response.ok) throw new Error("speaker mapping reconciliation failed");
-    const projection: unknown = await response.json();
-    const timestamp = env.now();
-    applyProjection(projection, ++sequenceRef.current, null, timestamp);
-  }), [applyProjection, enqueueMutation, environmentRef, sessionId]);
+  }, [applyProjection, enqueueMutation, environmentRef, sessionId]);
 
   useEffect(() => {
     mountedRef.current = true;
     const pending = pendingRef.current;
     return () => {
       mountedRef.current = false;
+      sessionEpochRef.current += 1;
       connectionGenerationRef.current += 1;
       for (const completion of pending.values()) {
         completion.cancelled = true;

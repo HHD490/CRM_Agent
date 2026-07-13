@@ -70,12 +70,8 @@ export async function POST(request: Request): Promise<Response> {
       },
     };
     const form = new FormData();
-    form.append("sdp", new Blob([sdp], { type: "application/sdp" }), "offer.sdp");
-    form.append(
-      "session",
-      new Blob([JSON.stringify(session)], { type: "application/json" }),
-      "session.json",
-    );
+    form.set("sdp", sdp);
+    form.set("session", JSON.stringify(session));
     const upstream = await fetch(realtimeCallsUrl, {
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}` },

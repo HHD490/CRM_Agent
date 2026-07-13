@@ -37,8 +37,10 @@ describe("POST /api/realtime/call", () => {
     expect(url).toBe("https://api.openai.com/v1/realtime/calls");
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer sk-super-secret");
     const form = init?.body as FormData;
-    expect(await (form.get("sdp") as Blob).text()).toBe("v=0\r\no=browser-offer");
-    const session = JSON.parse(await (form.get("session") as Blob).text());
+    expect(typeof form.get("sdp")).toBe("string");
+    expect(form.get("sdp")).toBe("v=0\r\no=browser-offer");
+    expect(typeof form.get("session")).toBe("string");
+    const session = JSON.parse(form.get("session") as string);
     expect(session).toMatchObject({
       type: "transcription",
       audio: {
@@ -63,7 +65,8 @@ describe("POST /api/realtime/call", () => {
     }));
     expect(response.status).toBe(200);
     const form = provider.mock.calls[0]?.[1]?.body as FormData;
-    expect(await (form.get("sdp") as Blob).text()).toContain("json-offer");
+    expect(typeof form.get("sdp")).toBe("string");
+    expect(form.get("sdp")).toContain("json-offer");
   });
 
   it("returns a sanitized common error for provider failures", async () => {
