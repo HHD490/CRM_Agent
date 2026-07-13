@@ -1,10 +1,14 @@
 import OpenAI from "openai";
 
+import type { OpportunitySuggestionFields } from "@/lib/domain/types";
 import {
   OpenAIOpportunityAnalyzer,
   type OpenAIAnalyzerClient,
 } from "@/server/providers/analyzer/openai-analyzer";
-import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
+import {
+  ReplayOpportunityAnalyzer,
+  type ReplayAnalysisVariants,
+} from "@/server/providers/analyzer/replay-analyzer";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 import {
   OpenAISttProvider,
@@ -17,6 +21,7 @@ import type { ReplayScenario } from "@/server/providers/replay/catalog";
 export interface ProviderFactoryInput {
   aiMode?: string;
   replayScenario?: ReplayScenario;
+  replayAnalyzerScenarios?: readonly ReplayScenario[];
   openAIKey?: string;
   opportunityModel?: string;
   openAIClient?: OpenAIAnalyzerClient;
@@ -47,11 +52,27 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
     if (!input.replayScenario) {
       throw new Error("Replay fixture is required when AI_MODE=replay");
     }
+    const analysisBySegmentId: Record<string, ReplayAnalysisVariants> = {};
+    const opportunityAliases: Record<string, OpportunitySuggestionFields> = {};
+    for (const scenario of input.replayAnalyzerScenarios ?? [input.replayScenario]) {
+      for (const [segmentId, variants] of Object.entries(scenario.analysisBySegmentId)) {
+        if (Object.hasOwn(analysisBySegmentId, segmentId)) {
+          throw new Error(`Duplicate replay analysis segment: ${segmentId}`);
+        }
+        analysisBySegmentId[segmentId] = variants;
+      }
+      for (const [logicalId, fields] of Object.entries(scenario.opportunityAliases)) {
+        if (Object.hasOwn(opportunityAliases, logicalId)) {
+          throw new Error(`Duplicate replay opportunity alias: ${logicalId}`);
+        }
+        opportunityAliases[logicalId] = fields;
+      }
+    }
     return {
       stt: new ReplaySttProvider(input.replayScenario.transcriptEvents),
       analyzer: new ReplayOpportunityAnalyzer(
-        input.replayScenario.analysisBySegmentId,
-        input.replayScenario.opportunityAliases,
+        analysisBySegmentId,
+        opportunityAliases,
       ),
     };
   }

@@ -6,7 +6,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { TranscriptSegment } from "@/lib/domain/types";
 import { GET as listOpportunities } from "@/app/api/opportunities/route";
-import { GET as getSession } from "@/app/api/sessions/[sessionId]/route";
+import {
+  GET as getSession,
+  PATCH as updateSession,
+} from "@/app/api/sessions/[sessionId]/route";
+import { POST as reconcileSession } from "@/app/api/sessions/[sessionId]/reconcile/route";
 import {
   GET as getAudio,
   PUT as putAudio,
@@ -16,6 +20,7 @@ import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-an
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import type { SttProvider, TranscriptEvent } from "@/server/providers/stt/types";
+import { REPLAY_CATALOG } from "@/server/providers/replay/catalog";
 import { LocalAudioStore } from "@/server/storage/audio-store";
 import { createProviders } from "@/server/services/provider-factory";
 import { createRuntime, withRuntime } from "@/server/services/runtime";
@@ -341,8 +346,12 @@ describe.sequential("recording import route", () => {
         transcript: [
           expect.objectContaining({ speaker: "customer", role: "customer" }),
           expect.objectContaining({ speaker: "customer", role: "customer" }),
+          expect.objectContaining({ speaker: "customer", role: "customer" }),
         ],
-        opportunities: [expect.objectContaining({ id: "enterprise-budget-opportunity" })],
+        opportunities: [expect.objectContaining({
+          id: "enterprise-budget-opportunity",
+          fields: expect.objectContaining({ nextActions: ["安排产品演示"] }),
+        })],
       },
     });
   });
@@ -383,6 +392,55 @@ describe.sequential("recording import route", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
+  it("keeps a non-default replay compatible through public PATCH and reconcile routes", async () => {
+    vi.stubEnv("AI_MODE", "replay");
+    vi.stubEnv("REPLAY_SCENARIO", "enterprise_budget_change");
+    const defaultProviders = createProviders({
+      aiMode: "replay",
+      replayScenario: goldenScenarios.enterpriseBudgetChange,
+      replayAnalyzerScenarios: Object.values(REPLAY_CATALOG),
+    });
+    const equipment = goldenScenarios.equipmentProcurement;
+    const runtime = await testRuntime({
+      stt: defaultProviders.stt,
+      analyzer: defaultProviders.analyzer,
+      ids: ["session-equipment-patch", ...equipment.generatedIds],
+    });
+
+    const request = await importRequest(wavWithDeclaredDuration(9), {
+      replayScenario: "equipment_procurement",
+    });
+    const importResponse = await withRuntime(runtime, () => importRecording(request));
+    expect(importResponse.status).toBe(200);
+    expect((await lines(importResponse)).at(-1)).toMatchObject({ type: "complete" });
+
+    const patchResponse = await withRuntime(runtime, () => updateSession(
+      new Request("http://test/api/sessions/session-equipment-patch", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          domain: "equipment_procurement",
+          domainMode: "manual",
+        }),
+      }),
+      params("session-equipment-patch"),
+    ));
+    expect(patchResponse.status).toBe(200);
+
+    const reconcileResponse = await withRuntime(runtime, () => reconcileSession(
+      new Request("http://test/api/sessions/session-equipment-patch/reconcile", {
+        method: "POST",
+      }),
+      params("session-equipment-patch"),
+    ));
+    expect(reconcileResponse.status).toBe(200);
+    expect(await reconcileResponse.json()).toMatchObject({
+      opportunities: [expect.objectContaining({
+        fields: expect.objectContaining({ title: "边缘服务器采购" }),
+      })],
+    });
+  });
+
   it("finishes a full replay import when runtime opportunity ids are not fixture ids", async () => {
     vi.stubEnv("AI_MODE", "replay");
     vi.stubEnv("REPLAY_SCENARIO", "enterprise_budget_change");
@@ -412,6 +470,7 @@ describe.sequential("recording import route", () => {
         transcript: [
           expect.objectContaining({ analysisStatus: "completed" }),
           expect.objectContaining({ analysisStatus: "completed" }),
+          expect.objectContaining({ analysisStatus: "completed" }),
         ],
         opportunities: [
           expect.objectContaining({
@@ -427,6 +486,12 @@ describe.sequential("recording import route", () => {
             field: "budget",
             oldValue: expect.objectContaining({ amountMin: 300_000 }),
             newValue: expect.objectContaining({ amountMin: 500_000 }),
+          }),
+          expect.objectContaining({
+            type: "field_updated",
+            field: "nextActions",
+            oldValue: null,
+            newValue: ["安排产品演示"],
           }),
         ]),
       },
@@ -487,7 +552,7 @@ describe.sequential("recording import route", () => {
       const request = await importRequest(audioFile());
       const response = await withRuntime(runtime, () => importRecording(request));
       expect((await lines(response)).at(-1)).toMatchObject({ type: "complete" });
-      expect(runtime.repositories.segments.listBySession(expectedSessionId)).toHaveLength(2);
+      expect(runtime.repositories.segments.listBySession(expectedSessionId)).toHaveLength(3);
     }
     const firstIds = runtime.repositories.segments
       .listBySession("session-one")
@@ -495,7 +560,7 @@ describe.sequential("recording import route", () => {
     const secondIds = runtime.repositories.segments
       .listBySession("session-two")
       .map(({ id }) => id);
-    expect(new Set([...firstIds, ...secondIds]).size).toBe(4);
+    expect(new Set([...firstIds, ...secondIds]).size).toBe(6);
   });
 
   it("persists a final before yielding it and safely disconnects when the consumer cancels", async () => {

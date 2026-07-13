@@ -1,0 +1,75 @@
+import { access, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+
+import { describe, expect, it } from "vitest";
+
+import {
+  createE2eDatabaseDirectory,
+  removeE2eDatabaseDirectory,
+} from "../../e2e/database-lifecycle";
+import {
+  BROWSER_HTTP_ORIGIN,
+  BROWSER_WEBSOCKET_ORIGIN,
+  isAllowedBrowserHttpUrl,
+  isAllowedBrowserWebSocketUrl,
+} from "../../e2e/network-policy";
+import {
+  assertLoopbackUrl,
+  isLoopbackHostname,
+} from "../../e2e/network-guard.mjs";
+
+describe("Task 12 E2E safety harness", () => {
+  it("allows only the exact browser HTTP and WebSocket origins", () => {
+    expect(BROWSER_HTTP_ORIGIN).toBe("http://127.0.0.1:3000");
+    expect(BROWSER_WEBSOCKET_ORIGIN).toBe("ws://127.0.0.1:3000");
+    expect(isAllowedBrowserHttpUrl("http://127.0.0.1:3000/sessions/new")).toBe(true);
+    expect(isAllowedBrowserHttpUrl("http://localhost:3000/sessions/new")).toBe(false);
+    expect(isAllowedBrowserHttpUrl("http://127.0.0.1:3001/sessions/new")).toBe(false);
+    expect(isAllowedBrowserHttpUrl("https://127.0.0.1:3000/sessions/new")).toBe(false);
+    expect(isAllowedBrowserHttpUrl("https://api.openai.com/v1/responses")).toBe(false);
+    expect(isAllowedBrowserWebSocketUrl("ws://127.0.0.1:3000/_next/webpack-hmr")).toBe(true);
+    expect(isAllowedBrowserWebSocketUrl("wss://127.0.0.1:3000/realtime")).toBe(false);
+    expect(isAllowedBrowserWebSocketUrl("wss://api.openai.com/v1/realtime")).toBe(false);
+  });
+
+  it("installs a loopback-only Node preload without affecting normal processes", () => {
+    expect(isLoopbackHostname("localhost")).toBe(true);
+    expect(isLoopbackHostname("127.0.0.42")).toBe(true);
+    expect(isLoopbackHostname("::1")).toBe(true);
+    expect(isLoopbackHostname("api.openai.com")).toBe(false);
+    expect(() => assertLoopbackUrl("http://127.0.0.1:3000/api/sessions")).not.toThrow();
+    expect(() => assertLoopbackUrl("https://api.openai.com/v1/responses")).toThrow(
+      /E2E loopback guard blocked outbound target/,
+    );
+
+    const preload = path.resolve("e2e/network-guard.mjs");
+    const guarded = spawnSync(process.execPath, [
+      "--import",
+      preload,
+      "--input-type=module",
+      "--eval",
+      "try { await fetch('https://api.openai.com/v1/models'); } catch (error) { process.stdout.write(error.message); }",
+    ], {
+      encoding: "utf8",
+      env: { ...process.env, E2E_LOOPBACK_ONLY: "1" },
+    });
+    expect(guarded.status).toBe(0);
+    expect(guarded.stdout).toMatch(/E2E loopback guard blocked outbound target/);
+  });
+
+  it("removes the random SQLite directory including database, WAL, and SHM files", async () => {
+    const directory = createE2eDatabaseDirectory();
+    expect(path.basename(directory)).toMatch(/^crm-agent-e2e-/);
+    const database = path.join(directory, "crm-agent.db");
+    await Promise.all([
+      writeFile(database, "db"),
+      writeFile(`${database}-wal`, "wal"),
+      writeFile(`${database}-shm`, "shm"),
+    ]);
+
+    await removeE2eDatabaseDirectory(directory);
+
+    await expect(access(directory)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+});

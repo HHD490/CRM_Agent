@@ -5,7 +5,10 @@ import { describe, expect, it } from "vitest";
 import type {
   DomainId,
   OpportunityEvent,
+  OpportunityFieldKey,
+  OpportunityFields,
   OpportunitySuggestion,
+  OpportunitySuggestionFields,
   TranscriptSegment,
 } from "@/lib/domain/types";
 import type { OpportunityProjection } from "@/server/db/repositories";
@@ -47,6 +50,41 @@ interface GoldenFixture extends ReplayScenario {
 
 function fixtureFor(id: string): GoldenFixture | undefined {
   return (goldenScenarioFixtures as unknown as Record<string, GoldenFixture | undefined>)[id];
+}
+
+function fieldValue(
+  fields: OpportunityFields | OpportunitySuggestionFields,
+  field: OpportunityFieldKey,
+): unknown {
+  const [group, leaf] = field.split(".");
+  if (!leaf) return fields[group as keyof typeof fields];
+  const nested = fields[group as keyof typeof fields];
+  return nested && typeof nested === "object"
+    ? (nested as Record<string, unknown>)[leaf]
+    : undefined;
+}
+
+function normalizedEvidenceText(value: unknown): string {
+  return String(value).replace(/[\s、，。,.：:；;（）()\-_\/]/g, "").toLowerCase();
+}
+
+function literalTerms(field: OpportunityFieldKey, value: unknown): string[] {
+  if (field === "budget") {
+    return [String((value as { raw: string }).raw)];
+  }
+  if (field === "enterpriseSoftware.migration") return ["数据迁移"];
+  if (
+    field === "customerCompany" ||
+    field === "purchaseTiming" ||
+    field === "nextActions" ||
+    field === "decisionMakers" ||
+    field === "owner" ||
+    field.startsWith("enterpriseSoftware.") ||
+    field.startsWith("equipmentProcurement.")
+  ) {
+    return Array.isArray(value) ? value.map(String) : [String(value)];
+  }
+  return [];
 }
 
 async function runGoldenScenario(id: string): Promise<GoldenExpectedProjection | null> {
@@ -125,6 +163,21 @@ describe("Task 12 deterministic golden scenarios", () => {
   });
 
   it("keeps the exact 30 万 to 50 万 budget history", async () => {
+    const fixture = fixtureFor("enterprise_budget_change")!;
+    expect(fixture.finalSegments).toHaveLength(3);
+    expect(fixture.finalSegments.at(-1)).toMatchObject({
+      role: "customer",
+      text: expect.stringContaining("安排产品演示"),
+    });
+    expect(fixture.incrementalSuggestions.flat().some(({ fields }) =>
+      Object.hasOwn(fields, "nextActions"))).toBe(false);
+    expect(fixture.reconciliationSuggestions).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        operation: "UPDATE",
+        fields: expect.objectContaining({ nextActions: ["安排产品演示"] }),
+        evidence: expect.objectContaining({ nextActions: ["enterprise-budget-next"] }),
+      }),
+    ]));
     const actual = await runGoldenScenario("enterprise_budget_change");
     expect(actual?.opportunities).toHaveLength(1);
     expect(actual?.opportunities[0]?.fields.budget).toMatchObject({ raw: "50 万", amountMin: 500_000 });
@@ -135,8 +188,60 @@ describe("Task 12 deterministic golden scenarios", () => {
         oldValue: expect.objectContaining({ raw: "30 万", amountMin: 300_000 }),
         newValue: expect.objectContaining({ raw: "50 万", amountMin: 500_000 }),
       }),
+      expect.objectContaining({
+        type: "field_updated",
+        field: "nextActions",
+        oldValue: null,
+        newValue: ["安排产品演示"],
+      }),
     ]));
   });
+
+  it.each(scenarioIds)(
+    "traces every high-confidence final field to supporting customer speech for %s",
+    (scenarioId) => {
+      const fixture = fixtureFor(scenarioId)!;
+      const suggestions = Object.values(fixture.analysisBySegmentId).flatMap((variants) => [
+        ...variants.incremental.suggestions,
+        ...variants.reconcile.empty.suggestions,
+        ...variants.reconcile.populated.suggestions,
+      ]);
+      const segments = new Map(fixture.finalSegments.map((segment) => [segment.id, segment]));
+
+      for (const opportunity of fixture.expectedProjection.opportunities) {
+        for (const [fieldName, confidence] of Object.entries(opportunity.fieldConfidence)) {
+          if (confidence !== "high") continue;
+          const field = fieldName as OpportunityFieldKey;
+          const expectedValue = fieldValue(opportunity.fields, field);
+          const matching = suggestions.filter((suggestion) =>
+            suggestion.confidence === "high" &&
+            JSON.stringify(fieldValue(suggestion.fields, field)) === JSON.stringify(expectedValue),
+          );
+          const evidenceIds = [...new Set(matching.flatMap(
+            (suggestion) => suggestion.evidence[field] ?? [],
+          ))];
+          expect(evidenceIds, `${scenarioId}:${opportunity.id}:${field}`).not.toEqual([]);
+          const evidenceSegments = evidenceIds.map((id) => segments.get(id));
+          const customerEvidence = evidenceSegments.filter(
+            (segment) => segment?.role === "customer",
+          );
+          expect(
+            customerEvidence.length > 0,
+            `${scenarioId}:${opportunity.id}:${field}:customer evidence`,
+          ).toBe(true);
+          const evidenceText = normalizedEvidenceText(
+            customerEvidence.map((segment) => segment?.text ?? "").join(" "),
+          );
+          for (const term of literalTerms(field, expectedValue)) {
+            expect(
+              evidenceText,
+              `${scenarioId}:${opportunity.id}:${field}:${term}`,
+            ).toContain(normalizedEvidenceText(term));
+          }
+        }
+      }
+    },
+  );
 
   it("fills every accepted equipment procurement leaf", async () => {
     const actual = await runGoldenScenario("equipment_procurement");

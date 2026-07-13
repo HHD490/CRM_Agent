@@ -78,6 +78,7 @@ function createDefaultRuntime(): AppRuntime {
   const providers = createProviders({
     aiMode: process.env.AI_MODE ?? "replay",
     replayScenario,
+    replayAnalyzerScenarios: Object.values(REPLAY_CATALOG),
   });
   return createRuntime({
     repositories: createRepositories(database),

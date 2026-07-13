@@ -180,6 +180,14 @@ const enterpriseBudgetSegments = [
     endMs: 9_000,
     text: "预算调整为 50 万，其他计划不变。",
   }),
+  segment({
+    id: "enterprise-budget-next",
+    speaker: "customer",
+    role: "customer",
+    startMs: 10_000,
+    endMs: 13_000,
+    text: "下一步请安排产品演示。",
+  }),
 ];
 
 const createEnterpriseBudget30: OpportunitySuggestion = {
@@ -194,7 +202,6 @@ const createEnterpriseBudget30: OpportunitySuggestion = {
     purchaseTiming: "10 月上线",
     stage: "needs_confirmed",
     purchaseIntent: "high",
-    nextActions: ["安排产品演示"],
     enterpriseSoftware: { deploymentMode: "私有化", userCount: 200 },
   },
   evidence: {
@@ -206,7 +213,6 @@ const createEnterpriseBudget30: OpportunitySuggestion = {
     purchaseTiming: ["enterprise-budget-30"],
     stage: ["enterprise-budget-30"],
     purchaseIntent: ["enterprise-budget-30"],
-    nextActions: ["enterprise-budget-30"],
     "enterpriseSoftware.deploymentMode": ["enterprise-budget-30"],
     "enterpriseSoftware.userCount": ["enterprise-budget-30"],
   },
@@ -235,6 +241,28 @@ const createEnterpriseBudget50: OpportunitySuggestion = {
   reason: "完整历史确认最终预算为 50 万。",
 };
 
+const createEnterpriseBudgetFinal: OpportunitySuggestion = {
+  ...createEnterpriseBudget50,
+  fields: {
+    ...createEnterpriseBudget50.fields,
+    nextActions: ["安排产品演示"],
+  },
+  evidence: {
+    ...createEnterpriseBudget50.evidence,
+    nextActions: ["enterprise-budget-next"],
+  },
+  reason: "完整历史确认最终预算和下一步产品演示。",
+};
+
+const reconcileEnterpriseBudgetNext: OpportunitySuggestion = {
+  operation: "UPDATE",
+  targetOpportunityId: "enterprise-budget-opportunity",
+  fields: { nextActions: ["安排产品演示"] },
+  evidence: { nextActions: ["enterprise-budget-next"] },
+  confidence: "high",
+  reason: "结束会话后从客户原话补齐产品演示安排。",
+};
+
 const enterpriseBudgetChange: ReplayScenario = {
   segments: enterpriseBudgetSegments,
   transcriptEvents: transcriptEvents(enterpriseBudgetSegments),
@@ -259,6 +287,25 @@ const enterpriseBudgetChange: ReplayScenario = {
         populated: analysis("enterprise_software", "华东制造 CRM 最终预算 50 万。", [noop("最终预算已协调。")]),
       },
     },
+    "enterprise-budget-next": {
+      incremental: analysis(
+        "enterprise_software",
+        "客户提出产品演示安排，等待收口补齐。",
+        [noop("增量轮刻意遗漏下一步行动。")],
+      ),
+      reconcile: {
+        empty: analysis(
+          "enterprise_software",
+          "华东制造 CRM 最终预算 50 万，下一步安排产品演示。",
+          [createEnterpriseBudgetFinal],
+        ),
+        populated: analysis(
+          "enterprise_software",
+          "华东制造 CRM 最终预算 50 万，下一步安排产品演示。",
+          [reconcileEnterpriseBudgetNext],
+        ),
+      },
+    },
   },
 };
 
@@ -269,7 +316,7 @@ const equipmentSegments = [
     role: "customer",
     startMs: 0,
     endMs: 8_000,
-    text: "海川物流采购 50 台 ES-420 边缘服务器，2U 双路 256GB，6 周内交付，含上架安装调试和 3 年原厂维保。",
+    text: "海川物流采购 50 台 ES-420 边缘服务器，用于仓储节点部署边缘计算能力，2U 双路 256GB，6 周内交付，含上架、安装和调试及 3 年原厂维保。",
   }),
 ];
 
@@ -334,7 +381,7 @@ const independentSegments = [
     role: "customer",
     startMs: 0,
     endMs: 5_000,
-    text: "总部销售团队采购 CRM，独立预算 20 万，9 月上线。",
+    text: "远山集团总部销售团队 120 人采购 SaaS CRM，独立预算 20 万，9 月上线。",
   }),
   segment({
     id: "independent-server",
@@ -342,7 +389,7 @@ const independentSegments = [
     role: "customer",
     startMs: 6_000,
     endMs: 11_000,
-    text: "另一个仓储项目采购 20 台边缘服务器，独立预算 80 万，11 月交付。",
+    text: "远山集团另一个仓储项目采购 20 台边缘服务器，独立预算 80 万，11 月交付。",
   }),
 ];
 
@@ -427,7 +474,7 @@ const ambiguousSegments = [
     role: "customer",
     startMs: 0,
     endMs: 4_000,
-    text: "星河科技总部要采购 CRM，预算 30 万。",
+    text: "星河科技总部要采购 CRM，预算 30 万，部署方式待确认。",
   }),
   segment({
     id: "ambiguous-candidate",
@@ -435,7 +482,7 @@ const ambiguousSegments = [
     role: "customer",
     startMs: 5_000,
     endMs: 9_000,
-    text: "华东团队也在看 CRM，但采购主体和预算归属还没确认。",
+    text: "华东团队也在看 CRM，但采购主体、预算归属和部署方式都待确认。",
   }),
   segment({
     id: "ambiguous-uncertain",
@@ -539,7 +586,7 @@ const cancelledSegments = [
     role: "customer",
     startMs: 4_000,
     endMs: 8_000,
-    text: "我们确实要升级 CRM，预算 40 万，希望下月开始评估。",
+    text: "我们启明零售确实要升级 CRM，也需要数据迁移，预算 40 万，希望下月开始评估。",
   }),
   segment({
     id: "cancelled-customer-stop",

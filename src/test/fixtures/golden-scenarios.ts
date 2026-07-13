@@ -226,12 +226,15 @@ const enterpriseBudget30Fields: OpportunitySuggestionFields = {
   purchaseTiming: "10 月上线",
   stage: "needs_confirmed",
   purchaseIntent: "high",
-  nextActions: ["安排产品演示"],
   enterpriseSoftware: { deploymentMode: "私有化", userCount: 200 },
 };
 const enterpriseBudget50Fields: OpportunitySuggestionFields = {
   ...enterpriseBudget30Fields,
   budget: { raw: "50 万", amountMin: 500_000, amountMax: null, currency: "CNY" },
+};
+const enterpriseBudgetFinalFields: OpportunitySuggestionFields = {
+  ...enterpriseBudget50Fields,
+  nextActions: ["安排产品演示"],
 };
 const enterpriseBudget30Opportunity = expectedOpportunity({
   id: "enterprise-budget-opportunity",
@@ -241,7 +244,7 @@ const enterpriseBudget30Opportunity = expectedOpportunity({
 const enterpriseBudget50Opportunity = expectedOpportunity({
   id: "enterprise-budget-opportunity",
   domain: "enterprise_software",
-  fields: enterpriseBudget50Fields,
+  fields: enterpriseBudgetFinalFields,
 });
 
 const equipmentFields: OpportunitySuggestionFields = {
@@ -396,12 +399,13 @@ export const goldenScenarioFixtures = deepFreeze({
       "enterprise-budget-opportunity",
       "enterprise-budget-event-01-create",
       "enterprise-budget-event-02-update",
+      "enterprise-budget-event-03-next",
     ],
     speakerMap: { customer: "customer" },
     domain: "enterprise_software",
     expectedProjection: {
       domain: "enterprise_software",
-      opportunityCountsAfterEachSegment: [1, 1],
+      opportunityCountsAfterEachSegment: [1, 1, 1],
       opportunities: [enterpriseBudget50Opportunity],
       events: [
         createEvent({
@@ -420,6 +424,18 @@ export const goldenScenarioFixtures = deepFreeze({
           timestamp: now,
           oldValue: enterpriseBudget30Opportunity.fields.budget,
           newValue: enterpriseBudget50Opportunity.fields.budget,
+        },
+        {
+          id: "enterprise-budget-event-03-next",
+          opportunityId: enterpriseBudget50Opportunity.id,
+          type: "field_updated",
+          field: "nextActions",
+          evidenceSegmentIds: ["enterprise-budget-next"],
+          actor: "ai",
+          confidence: "high",
+          timestamp: now,
+          oldValue: null,
+          newValue: ["安排产品演示"],
         },
       ],
     },

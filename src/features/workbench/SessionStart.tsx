@@ -24,7 +24,7 @@ function replayWavFile(): File {
   const sampleRate = 8_000;
   const channelCount = 1;
   const bitsPerSample = 16;
-  const durationSeconds = 9;
+  const durationSeconds = 14;
   const bytesPerSample = bitsPerSample / 8;
   const dataLength = sampleRate * durationSeconds * channelCount * bytesPerSample;
   const bytes = new Uint8Array(44 + dataLength);

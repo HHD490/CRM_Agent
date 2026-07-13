@@ -96,7 +96,7 @@ describe("SessionStart", () => {
     expect(bytes.byteLength).toBeGreaterThan(44);
     expect(new TextDecoder().decode(bytes.subarray(0, 4))).toBe("RIFF");
     expect(new TextDecoder().decode(bytes.subarray(8, 12))).toBe("WAVE");
-    expect(wav.getUint32(40, true) / wav.getUint32(28, true)).toBeGreaterThanOrEqual(8);
+    expect(wav.getUint32(40, true) / wav.getUint32(28, true)).toBeGreaterThanOrEqual(13);
     expect(equipmentForm.get("title")).toBe("黄金演示数据集 · 设备采购回放");
     expect(equipmentForm.get("replayScenario")).toBe("equipment_procurement");
     expect(enterpriseForm.get("title")).toBe("黄金演示数据集 · 华东 CRM 回放");

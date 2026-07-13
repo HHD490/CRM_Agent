@@ -31,7 +31,7 @@ function secondSegmentContext(opportunities: Opportunity[]) {
     domain: "enterprise_software",
     domainMode: "auto",
     rollingSummary: "客户计划采购私有化 CRM，初始预算三十万元。",
-    segments: scenario.segments,
+    segments: scenario.segments.slice(0, 2),
     opportunities,
     suppressedEvidenceIds: [],
   });
@@ -82,7 +82,7 @@ describe("ReplayOpportunityAnalyzer logical opportunity targets", () => {
       aiMode: "replay",
       replayScenario: scenario,
     }).analyzer;
-    const unmappedSegments = scenario.segments.map((segment) => ({
+    const unmappedSegments = scenario.segments.slice(0, 2).map((segment) => ({
       ...segment,
       role: "unknown" as const,
     }));
