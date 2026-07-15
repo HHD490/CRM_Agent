@@ -185,7 +185,7 @@ describe.sequential("recording import route", () => {
     vi.stubEnv("AI_MODE", "live");
   });
 
-  it("stores server-owned audio and streams final-only analysis with one complete terminal", async () => {
+  it("stores server-owned audio and waits for speaker mapping before analysis", async () => {
     const analyzer = {
       analyze: vi.fn(async () => ({
         detectedDomain: "general" as const,
@@ -215,19 +215,20 @@ describe.sequential("recording import route", () => {
       "complete",
     ]);
     expect(events.filter(({ type }) => type === "complete" || type === "error")).toHaveLength(1);
-    expect(analyzer.analyze).toHaveBeenCalledTimes(2);
+    expect(analyzer.analyze).not.toHaveBeenCalled();
     const session = runtime.repositories.sessions.get("session-import-1");
     expect(session).toMatchObject({
       id: "session-import-1",
       sourceType: "upload",
       status: "ended",
+      reconciliationRequired: true,
       audioPath: "data/audio/session-import-1.mp3",
     });
     expect(runtime.repositories.segments.listBySession("session-import-1")).toEqual([
       expect.objectContaining({
         sessionId: "session-import-1",
         role: "unknown",
-        analysisStatus: "completed",
+        analysisStatus: "pending",
       }),
     ]);
   });

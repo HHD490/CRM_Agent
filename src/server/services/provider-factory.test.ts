@@ -1,8 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { buildAnalysisContext } from "@/lib/domain/context";
+import { DeepSeekOpportunityAnalyzer, type DeepSeekAnalyzerClient } from "@/server/providers/analyzer/deepseek-analyzer";
 import { OpenAIOpportunityAnalyzer, type OpenAIAnalyzerClient } from "@/server/providers/analyzer/openai-analyzer";
 import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-analyzer";
+import { BailianSttProvider } from "@/server/providers/stt/bailian-stt";
 import { OpenAISttProvider, type OpenAISttClient } from "@/server/providers/stt/openai-stt";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import { createProviders } from "@/server/services/provider-factory";
@@ -97,6 +99,31 @@ describe("createProviders", () => {
       if (previousModel === undefined) delete process.env.OPPORTUNITY_MODEL;
       else process.env.OPPORTUNITY_MODEL = previousModel;
     }
+  });
+
+  it("selects DeepSeek analysis and Bailian file transcription in live mode", () => {
+    const deepSeekClient = {
+      chat: {
+        completions: {
+          create: vi.fn(),
+        },
+      },
+    } as unknown as DeepSeekAnalyzerClient;
+    const providers = createProviders({
+      aiMode: "live",
+      llmProvider: "deepseek",
+      sttProvider: "bailian",
+      deepSeekKey: "deepseek-test-key",
+      deepSeekClient,
+      dashscopeApiKey: "dashscope-test-key",
+      bailianApiHost: "https://workspace.cn-beijing.maas.aliyuncs.com",
+      remoteAudioTransport: {
+        upload: vi.fn(),
+      },
+    });
+
+    expect(providers.analyzer).toBeInstanceOf(DeepSeekOpportunityAnalyzer);
+    expect(providers.stt).toBeInstanceOf(BailianSttProvider);
   });
 
   it("honors OPPORTUNITY_MODEL in live mode", async () => {

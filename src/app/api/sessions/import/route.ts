@@ -222,7 +222,13 @@ function importEventStream(
         };
         const persisted = app.orchestrator.persistFinalSegment(sessionId, segment);
         yield { type: "final", segment };
-        if (persisted.analysisStatus !== "completed") {
+        const effectiveRole =
+          app.repositories.sessions.get(sessionId)?.speakerMap[segment.speaker] ??
+          segment.role;
+        if (
+          effectiveRole === "customer" &&
+          persisted.analysisStatus !== "completed"
+        ) {
           await app.analyzeSegment(sessionId, segment.id);
         }
         const projection = sessionProjection(app, sessionId);
@@ -234,7 +240,12 @@ function importEventStream(
       }
 
       app.repositories.sessions.setReconciliationRequired(sessionId, true);
-      await app.orchestrator.reconcile(sessionId);
+      const hasMappedCustomer = Object.values(
+        app.repositories.sessions.get(sessionId)?.speakerMap ?? {},
+      ).includes("customer");
+      if (hasMappedCustomer) {
+        await app.orchestrator.reconcile(sessionId);
+      }
       app.repositories.sessions.setStatus(sessionId, "ended", app.now());
       terminal = true;
       yield { type: "complete", session: sessionProjection(app, sessionId) };

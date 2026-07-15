@@ -386,28 +386,31 @@ function normalizeSuggestion(
   return canonical.data;
 }
 
-function parseResponse(
-  response: OpenAIAnalyzerResponse,
+export function parseAnalyzerOutputText(
+  outputText: unknown,
   input: AnalysisContext,
+  providerName: string,
 ): AnalysisResult {
-  if (containsRefusal(response.output)) {
-    throw new InvalidAnalyzerResponseError("OpenAI refused the analysis request");
-  }
-  if (typeof response.output_text !== "string" || !response.output_text.trim()) {
-    throw new InvalidAnalyzerResponseError("OpenAI returned empty structured output");
+  if (typeof outputText !== "string" || !outputText.trim()) {
+    throw new InvalidAnalyzerResponseError(
+      `${providerName} returned empty structured output`,
+    );
   }
 
   let parsedJson: unknown;
   try {
-    parsedJson = JSON.parse(response.output_text);
+    parsedJson = JSON.parse(outputText);
   } catch (error) {
-    throw new InvalidAnalyzerResponseError("OpenAI returned malformed JSON", error);
+    throw new InvalidAnalyzerResponseError(
+      `${providerName} returned malformed JSON`,
+      error,
+    );
   }
 
   const parsed = wireAnalyzerResponseSchema.safeParse(parsedJson);
   if (!parsed.success) {
     throw new InvalidAnalyzerResponseError(
-      "OpenAI returned schema-invalid structured output",
+      `${providerName} returned schema-invalid structured output`,
       parsed.error,
     );
   }
@@ -450,7 +453,12 @@ export class OpenAIOpportunityAnalyzer implements OpportunityAnalyzer {
             },
           },
         });
-        return parseResponse(response, input);
+        if (containsRefusal(response.output)) {
+          throw new InvalidAnalyzerResponseError(
+            "OpenAI refused the analysis request",
+          );
+        }
+        return parseAnalyzerOutputText(response.output_text, input, "OpenAI");
       } catch (error) {
         originalFailure ??= error;
       }

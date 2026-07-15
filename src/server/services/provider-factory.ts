@@ -1,6 +1,11 @@
 import OpenAI from "openai";
+import OSS from "ali-oss";
 
 import type { OpportunitySuggestionFields } from "@/lib/domain/types";
+import {
+  DeepSeekOpportunityAnalyzer,
+  type DeepSeekAnalyzerClient,
+} from "@/server/providers/analyzer/deepseek-analyzer";
 import {
   OpenAIOpportunityAnalyzer,
   type OpenAIAnalyzerClient,
@@ -14,9 +19,15 @@ import {
   OpenAISttProvider,
   type OpenAISttClient,
 } from "@/server/providers/stt/openai-stt";
+import { BailianSttProvider } from "@/server/providers/stt/bailian-stt";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import type { SttProvider } from "@/server/providers/stt/types";
 import type { ReplayScenario } from "@/server/providers/replay/catalog";
+import {
+  OssAudioTransport,
+  type OssObjectClient,
+  type RemoteAudioTransport,
+} from "@/server/storage/oss-audio-transport";
 
 export interface ProviderFactoryInput {
   aiMode?: string;
@@ -27,11 +38,38 @@ export interface ProviderFactoryInput {
   openAIClient?: OpenAIAnalyzerClient;
   openAISttClient?: OpenAISttClient;
   sttModel?: string;
+  llmProvider?: string;
+  sttProvider?: string;
+  deepSeekKey?: string;
+  deepSeekBaseUrl?: string;
+  deepSeekModel?: string;
+  deepSeekClient?: DeepSeekAnalyzerClient;
+  dashscopeApiKey?: string;
+  bailianApiHost?: string;
+  bailianFileModel?: string;
+  bailianSpeakerCount?: number;
+  ossRegion?: string;
+  ossEndpoint?: string;
+  ossBucket?: string;
+  ossPrefix?: string;
+  ossAccessKeyId?: string;
+  ossAccessKeySecret?: string;
+  ossClient?: OssObjectClient;
+  remoteAudioTransport?: RemoteAudioTransport;
 }
 
 export interface ProviderBundle {
   stt: SttProvider;
   analyzer: OpportunityAnalyzer;
+}
+
+function required(value: string | undefined, name: string): string {
+  if (!value?.trim()) throw new Error(`${name} is required when AI_MODE=live`);
+  return value.trim();
+}
+
+function normalizedOssEndpoint(value: string): string {
+  return value.replace(/^https?:\/\//, "").replace(/\/+$/, "");
 }
 
 export function createProviders(input: ProviderFactoryInput = {}): ProviderBundle {
@@ -40,14 +78,6 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
     throw new Error(`Unsupported AI_MODE: ${aiMode ?? "unset"}`);
   }
 
-  let liveApiKey = "";
-  if (aiMode === "live") {
-    const configuredKey = input.openAIKey ?? process.env.OPENAI_API_KEY;
-    if (!configuredKey?.trim()) {
-      throw new Error("OPENAI_API_KEY is required when AI_MODE=live");
-    }
-    liveApiKey = configuredKey;
-  }
   if (aiMode === "replay") {
     if (!input.replayScenario) {
       throw new Error("Replay fixture is required when AI_MODE=replay");
@@ -77,22 +107,130 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
     };
   }
 
-  const sdkClient =
-    input.openAIClient && input.openAISttClient
-      ? undefined
-      : new OpenAI({ apiKey: liveApiKey });
-  const analyzerClient =
-    input.openAIClient ?? (sdkClient as unknown as OpenAIAnalyzerClient);
-  const sttClient =
-    input.openAISttClient ?? (sdkClient as unknown as OpenAISttClient);
-  return {
-    stt: new OpenAISttProvider(
-      sttClient,
-      input.sttModel ?? process.env.STT_MODEL ?? "gpt-4o-transcribe-diarize",
-    ),
-    analyzer: new OpenAIOpportunityAnalyzer(
+  const llmProvider = input.llmProvider ?? process.env.LLM_PROVIDER ?? "openai";
+  const sttProvider = input.sttProvider ?? process.env.STT_PROVIDER ?? "openai";
+  if (llmProvider !== "openai" && llmProvider !== "deepseek") {
+    throw new Error(`Unsupported LLM_PROVIDER: ${llmProvider}`);
+  }
+  if (sttProvider !== "openai" && sttProvider !== "bailian") {
+    throw new Error(`Unsupported STT_PROVIDER: ${sttProvider}`);
+  }
+
+  let openAISdk: OpenAI | undefined;
+  const getOpenAISdk = () => {
+    if (!openAISdk) {
+      const key = required(
+        input.openAIKey ?? process.env.OPENAI_API_KEY,
+        "OPENAI_API_KEY",
+      );
+      openAISdk = new OpenAI({ apiKey: key });
+    }
+    return openAISdk;
+  };
+
+  let analyzer: OpportunityAnalyzer;
+  if (llmProvider === "deepseek") {
+    const deepSeekClient =
+      input.deepSeekClient ??
+      (new OpenAI({
+        apiKey: required(
+          input.deepSeekKey ?? process.env.DEEPSEEK_API_KEY,
+          "DEEPSEEK_API_KEY",
+        ),
+        baseURL:
+          input.deepSeekBaseUrl ??
+          process.env.DEEPSEEK_BASE_URL ??
+          "https://api.deepseek.com",
+      }) as unknown as DeepSeekAnalyzerClient);
+    analyzer = new DeepSeekOpportunityAnalyzer(
+      deepSeekClient,
+      input.deepSeekModel ??
+        process.env.DEEPSEEK_MODEL ??
+        "deepseek-v4-pro",
+    );
+  } else {
+    const analyzerClient =
+      input.openAIClient ??
+      (getOpenAISdk() as unknown as OpenAIAnalyzerClient);
+    analyzer = new OpenAIOpportunityAnalyzer(
       analyzerClient,
       input.opportunityModel ?? process.env.OPPORTUNITY_MODEL ?? "gpt-5-mini",
-    ),
+    );
+  }
+
+  let stt: SttProvider;
+  if (sttProvider === "bailian") {
+    const speakerCount =
+      input.bailianSpeakerCount ??
+      Number(process.env.BAILIAN_SPEAKER_COUNT ?? "2");
+    if (!Number.isInteger(speakerCount) || speakerCount < 2 || speakerCount > 100) {
+      throw new Error("BAILIAN_SPEAKER_COUNT must be an integer from 2 to 100");
+    }
+    const audioTransport =
+      input.remoteAudioTransport ??
+      new OssAudioTransport(
+        input.ossClient ??
+          (new OSS({
+            region: required(
+              input.ossRegion ?? process.env.ALIYUN_OSS_REGION,
+              "ALIYUN_OSS_REGION",
+            ),
+            endpoint: normalizedOssEndpoint(
+              required(
+                input.ossEndpoint ?? process.env.ALIYUN_OSS_ENDPOINT,
+                "ALIYUN_OSS_ENDPOINT",
+              ),
+            ),
+            bucket: required(
+              input.ossBucket ?? process.env.ALIYUN_OSS_BUCKET,
+              "ALIYUN_OSS_BUCKET",
+            ),
+            accessKeyId: required(
+              input.ossAccessKeyId ??
+                process.env.ALIBABA_CLOUD_ACCESS_KEY_ID,
+              "ALIBABA_CLOUD_ACCESS_KEY_ID",
+            ),
+            accessKeySecret: required(
+              input.ossAccessKeySecret ??
+                process.env.ALIBABA_CLOUD_ACCESS_KEY_SECRET,
+              "ALIBABA_CLOUD_ACCESS_KEY_SECRET",
+            ),
+            secure: true,
+            authorizationV4: true,
+          }) as unknown as OssObjectClient),
+        required(
+          input.ossPrefix ?? process.env.ALIYUN_OSS_PREFIX,
+          "ALIYUN_OSS_PREFIX",
+        ),
+      );
+    stt = new BailianSttProvider({
+      apiKey: required(
+        input.dashscopeApiKey ?? process.env.DASHSCOPE_API_KEY,
+        "DASHSCOPE_API_KEY",
+      ),
+      apiHost: required(
+        input.bailianApiHost ?? process.env.BAILIAN_API_HOST,
+        "BAILIAN_API_HOST",
+      ),
+      model:
+        input.bailianFileModel ??
+        process.env.BAILIAN_FILE_MODEL ??
+        "fun-asr",
+      speakerCount,
+      audioTransport,
+    });
+  } else {
+    const sttClient =
+      input.openAISttClient ??
+      (getOpenAISdk() as unknown as OpenAISttClient);
+    stt = new OpenAISttProvider(
+      sttClient,
+      input.sttModel ?? process.env.STT_MODEL ?? "gpt-4o-transcribe-diarize",
+    );
+  }
+
+  return {
+    stt,
+    analyzer,
   };
 }

@@ -21,12 +21,14 @@
     "db:migrate": "drizzle-kit migrate"
   },
   "dependencies": {
+    "ali-oss": "^6.23.0",
     "better-sqlite3": "latest",
     "drizzle-orm": "latest",
     "lucide-react": "latest",
     "nanoid": "latest",
     "next": "16.x",
     "openai": "latest",
+    "proxy-agent": "^5.0.0",
     "react": "19.x",
     "react-dom": "19.x",
     "zod": "latest"
@@ -35,6 +37,7 @@
     "@playwright/test": "latest",
     "@testing-library/jest-dom": "latest",
     "@testing-library/react": "latest",
+    "@types/ali-oss": "^6.23.3",
     "@types/better-sqlite3": "latest",
     "@types/node": "latest",
     "@types/react": "latest",
