@@ -28,7 +28,9 @@ pnpm db:migrate
 | --- | --- | --- |
 | `AI_MODE` | `replay` | `replay` 使用冻结场景且不调用外部模型；`live` 使用配置的 LLM/STT 适配器。其他值会被拒绝。 |
 | `LLM_PROVIDER` | `deepseek` | live 商机分析提供方，支持 `deepseek` 或兼容的旧 `openai` 路径。 |
+| `LLM_COST_MODE` | `low` | DeepSeek 消费模式。`low` 使用 `v4-flash`、关闭思考并压缩角色识别输入/输出；`standard` 使用 `DEEPSEEK_MODEL` 并开启思考。 |
 | `DEEPSEEK_API_KEY` / `DEEPSEEK_MODEL` | 空 / `deepseek-v4-pro` | DeepSeek 官方 API 凭证及商机提取模型。 |
+| `DEEPSEEK_LOW_COST_MODEL` | `deepseek-v4-flash` | `LLM_COST_MODE=low` 时使用的模型。 |
 | `STT_PROVIDER` | `bailian` | live 文件转写提供方，支持 `bailian` 或兼容的旧 `openai` 路径。 |
 | `DASHSCOPE_API_KEY` / `BAILIAN_API_HOST` | 空 | 百炼凭证及业务空间 API Host。 |
 | `BAILIAN_FILE_MODEL` / `BAILIAN_SPEAKER_COUNT` | `fun-asr` / `2` | 文件转写模型及说话人数量提示。 |
@@ -63,8 +65,10 @@ AI_MODE=replay OPENAI_API_KEY= pnpm dev
 ```dotenv
 AI_MODE=live
 LLM_PROVIDER=deepseek
+LLM_COST_MODE=low
 DEEPSEEK_API_KEY=your-deepseek-key
 DEEPSEEK_MODEL=deepseek-v4-pro
+DEEPSEEK_LOW_COST_MODEL=deepseek-v4-flash
 STT_PROVIDER=bailian
 DASHSCOPE_API_KEY=your-bailian-key
 BAILIAN_API_HOST=https://your-workspace.cn-beijing.maas.aliyuncs.com

@@ -22,6 +22,11 @@ import {
 import { BailianSttProvider } from "@/server/providers/stt/bailian-stt";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import type { SttProvider } from "@/server/providers/stt/types";
+import {
+  LlmSpeakerRoleClassifier,
+  type SpeakerRoleChatClient,
+} from "@/server/providers/speaker-role/llm-speaker-role-classifier";
+import type { SpeakerRoleClassifier } from "@/server/providers/speaker-role/types";
 import type { ReplayScenario } from "@/server/providers/replay/catalog";
 import {
   OssAudioTransport,
@@ -37,12 +42,15 @@ export interface ProviderFactoryInput {
   opportunityModel?: string;
   openAIClient?: OpenAIAnalyzerClient;
   openAISttClient?: OpenAISttClient;
+  speakerRoleClient?: SpeakerRoleChatClient;
   sttModel?: string;
   llmProvider?: string;
+  llmCostMode?: string;
   sttProvider?: string;
   deepSeekKey?: string;
   deepSeekBaseUrl?: string;
   deepSeekModel?: string;
+  deepSeekLowCostModel?: string;
   deepSeekClient?: DeepSeekAnalyzerClient;
   dashscopeApiKey?: string;
   bailianApiHost?: string;
@@ -61,6 +69,7 @@ export interface ProviderFactoryInput {
 export interface ProviderBundle {
   stt: SttProvider;
   analyzer: OpportunityAnalyzer;
+  speakerClassifier?: SpeakerRoleClassifier;
 }
 
 function required(value: string | undefined, name: string): string {
@@ -108,9 +117,13 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
   }
 
   const llmProvider = input.llmProvider ?? process.env.LLM_PROVIDER ?? "openai";
+  const llmCostMode = input.llmCostMode ?? process.env.LLM_COST_MODE ?? "standard";
   const sttProvider = input.sttProvider ?? process.env.STT_PROVIDER ?? "openai";
   if (llmProvider !== "openai" && llmProvider !== "deepseek") {
     throw new Error(`Unsupported LLM_PROVIDER: ${llmProvider}`);
+  }
+  if (llmCostMode !== "standard" && llmCostMode !== "low") {
+    throw new Error(`Unsupported LLM_COST_MODE: ${llmCostMode}`);
   }
   if (sttProvider !== "openai" && sttProvider !== "bailian") {
     throw new Error(`Unsupported STT_PROVIDER: ${sttProvider}`);
@@ -129,6 +142,7 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
   };
 
   let analyzer: OpportunityAnalyzer;
+  let speakerClassifier: SpeakerRoleClassifier | undefined;
   if (llmProvider === "deepseek") {
     const deepSeekClient =
       input.deepSeekClient ??
@@ -142,20 +156,49 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
           process.env.DEEPSEEK_BASE_URL ??
           "https://api.deepseek.com",
       }) as unknown as DeepSeekAnalyzerClient);
+    const model = llmCostMode === "low"
+      ? input.deepSeekLowCostModel ??
+        process.env.DEEPSEEK_LOW_COST_MODEL ??
+        "deepseek-v4-flash"
+      : input.deepSeekModel ??
+        process.env.DEEPSEEK_MODEL ??
+        "deepseek-v4-pro";
     analyzer = new DeepSeekOpportunityAnalyzer(
       deepSeekClient,
-      input.deepSeekModel ??
-        process.env.DEEPSEEK_MODEL ??
-        "deepseek-v4-pro",
+      model,
+      llmCostMode === "low"
+        ? { maxTokens: 4_096, thinking: "disabled" }
+        : { thinking: "enabled" },
+    );
+    speakerClassifier = new LlmSpeakerRoleClassifier(
+      deepSeekClient as unknown as SpeakerRoleChatClient,
+      model,
+      llmCostMode === "low"
+        ? {
+            maxTokens: 768,
+            maxSegmentsPerSpeaker: 8,
+            thinking: "disabled",
+          }
+        : { thinking: "enabled" },
     );
   } else {
     const analyzerClient =
       input.openAIClient ??
       (getOpenAISdk() as unknown as OpenAIAnalyzerClient);
+    const model = input.opportunityModel ??
+      process.env.OPPORTUNITY_MODEL ??
+      "gpt-5-mini";
     analyzer = new OpenAIOpportunityAnalyzer(
       analyzerClient,
-      input.opportunityModel ?? process.env.OPPORTUNITY_MODEL ?? "gpt-5-mini",
+      model,
     );
+    const speakerRoleClient = input.speakerRoleClient ??
+      (input.openAIClient
+        ? undefined
+        : getOpenAISdk() as unknown as SpeakerRoleChatClient);
+    speakerClassifier = speakerRoleClient
+      ? new LlmSpeakerRoleClassifier(speakerRoleClient, model)
+      : undefined;
   }
 
   let stt: SttProvider;
@@ -232,5 +275,6 @@ export function createProviders(input: ProviderFactoryInput = {}): ProviderBundl
   return {
     stt,
     analyzer,
+    speakerClassifier,
   };
 }

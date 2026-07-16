@@ -7,6 +7,7 @@ import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-an
 import { BailianSttProvider } from "@/server/providers/stt/bailian-stt";
 import { OpenAISttProvider, type OpenAISttClient } from "@/server/providers/stt/openai-stt";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
+import { LlmSpeakerRoleClassifier } from "@/server/providers/speaker-role/llm-speaker-role-classifier";
 import { createProviders } from "@/server/services/provider-factory";
 import { goldenScenarios } from "@/test/fixtures/golden-scenarios";
 
@@ -124,6 +125,53 @@ describe("createProviders", () => {
 
     expect(providers.analyzer).toBeInstanceOf(DeepSeekOpportunityAnalyzer);
     expect(providers.stt).toBeInstanceOf(BailianSttProvider);
+    expect(providers.speakerClassifier).toBeInstanceOf(LlmSpeakerRoleClassifier);
+  });
+
+  it("routes DeepSeek low-cost mode through Flash with thinking disabled", async () => {
+    const create = vi.fn(async () => ({
+      choices: [{
+        finish_reason: "stop",
+        message: {
+          content: JSON.stringify({
+            detectedDomain: "general",
+            rollingSummary: "",
+            suggestions: [],
+          }),
+        },
+      }],
+    }));
+    const providers = createProviders({
+      aiMode: "live",
+      llmProvider: "deepseek",
+      llmCostMode: "low",
+      sttProvider: "bailian",
+      deepSeekKey: "deepseek-test-key",
+      deepSeekClient: {
+        chat: { completions: { create } },
+      },
+      dashscopeApiKey: "dashscope-test-key",
+      bailianApiHost: "https://workspace.cn-beijing.maas.aliyuncs.com",
+      remoteAudioTransport: { upload: vi.fn() },
+    });
+
+    await providers.analyzer.analyze(
+      buildAnalysisContext({
+        mode: "incremental",
+        domain: "general",
+        domainMode: "auto",
+        rollingSummary: "",
+        segments: [],
+        opportunities: [],
+        suppressedEvidenceIds: [],
+      }),
+    );
+
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({
+      model: "deepseek-v4-flash",
+      max_tokens: 4_096,
+      thinking: { type: "disabled" },
+    }));
   });
 
   it("honors OPPORTUNITY_MODEL in live mode", async () => {
@@ -160,5 +208,12 @@ describe("createProviders", () => {
         replayScenario: goldenScenarios.enterpriseBudgetChange,
       }),
     ).toThrow(/Unsupported AI_MODE: invalid/);
+  });
+
+  it("rejects unsupported LLM cost modes", () => {
+    expect(() => createProviders({
+      aiMode: "live",
+      llmCostMode: "invalid",
+    })).toThrow(/Unsupported LLM_COST_MODE: invalid/);
   });
 });

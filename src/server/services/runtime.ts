@@ -11,6 +11,7 @@ import { SessionOrchestrator } from "@/server/services/session-orchestrator";
 import { REPLAY_CATALOG, type ReplayScenarioId } from "@/server/providers/replay/catalog";
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 import type { SttProvider } from "@/server/providers/stt/types";
+import type { SpeakerRoleClassifier } from "@/server/providers/speaker-role/types";
 import { LocalAudioStore, type AudioStore } from "@/server/storage/audio-store";
 
 type Repositories = ReturnType<typeof createRepositories>;
@@ -19,6 +20,7 @@ export interface RuntimeDependencies {
   repositories: Repositories;
   analyzer: OpportunityAnalyzer;
   stt?: SttProvider;
+  speakerClassifier?: SpeakerRoleClassifier;
   audioStore?: AudioStore;
   now: () => string;
   idFactory: () => string;
@@ -84,6 +86,7 @@ function createDefaultRuntime(): AppRuntime {
     repositories: createRepositories(database),
     analyzer: providers.analyzer,
     stt: providers.stt,
+    speakerClassifier: providers.speakerClassifier,
     audioStore: new LocalAudioStore(),
     now: () => new Date().toISOString(),
     idFactory: () => nanoid(),

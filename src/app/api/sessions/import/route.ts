@@ -194,6 +194,43 @@ function retryableFailure(error: unknown): boolean {
   return !(error instanceof AudioValidationError || error instanceof SttOutputError);
 }
 
+async function applyAutomaticSpeakerMap(
+  app: AppRuntime,
+  sessionId: string,
+): Promise<void> {
+  if (!app.speakerClassifier) return;
+  const session = app.repositories.sessions.get(sessionId);
+  if (!session) return;
+
+  const segments = app.repositories.segments
+    .listBySession(sessionId)
+    .map(({ analysisStatus, ...segment }) => {
+      void analysisStatus;
+      return segment;
+    });
+  if (new Set(segments.map(({ speaker }) => speaker)).size < 2) return;
+
+  try {
+    const inferred = await app.speakerClassifier.classify(segments);
+    const nextMap = { ...session.speakerMap };
+    for (const mapping of inferred) {
+      const manuallyMapped = nextMap[mapping.speaker];
+      if (manuallyMapped === "sales" || manuallyMapped === "customer") continue;
+      if (mapping.confidence === "high" && mapping.role !== "unknown") {
+        nextMap[mapping.speaker] = mapping.role;
+      }
+    }
+
+    const mappedRoles = new Set(Object.values(nextMap));
+    if (!mappedRoles.has("sales") || !mappedRoles.has("customer")) return;
+    if (JSON.stringify(nextMap) !== JSON.stringify(session.speakerMap)) {
+      app.repositories.sessions.setSpeakerMap(sessionId, nextMap);
+    }
+  } catch (error) {
+    console.warn("Automatic speaker role inference failed; manual mapping remains available", error);
+  }
+}
+
 function importEventStream(
   app: AppRuntime,
   sessionId: string,
@@ -239,6 +276,7 @@ function importEventStream(
         };
       }
 
+      await applyAutomaticSpeakerMap(app, sessionId);
       app.repositories.sessions.setReconciliationRequired(sessionId, true);
       const hasMappedCustomer = Object.values(
         app.repositories.sessions.get(sessionId)?.speakerMap ?? {},

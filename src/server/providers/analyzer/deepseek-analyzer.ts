@@ -14,6 +14,7 @@ export interface DeepSeekAnalyzerRequest {
   response_format: { type: "json_object" };
   temperature: number;
   max_tokens: number;
+  thinking: { type: "enabled" | "disabled" };
 }
 
 export interface DeepSeekAnalyzerResponse {
@@ -31,6 +32,11 @@ export interface DeepSeekAnalyzerClient {
       ): PromiseLike<DeepSeekAnalyzerResponse>;
     };
   };
+}
+
+export interface DeepSeekAnalyzerOptions {
+  maxTokens?: number;
+  thinking?: "enabled" | "disabled";
 }
 
 function deepSeekMessages(input: AnalysisContext): AnalyzerMessage[] {
@@ -52,6 +58,7 @@ export class DeepSeekOpportunityAnalyzer implements OpportunityAnalyzer {
   constructor(
     private readonly client: DeepSeekAnalyzerClient,
     private readonly model: string,
+    private readonly options: DeepSeekAnalyzerOptions = {},
   ) {}
 
   async analyze(input: AnalysisContext): Promise<AnalysisResult> {
@@ -63,7 +70,8 @@ export class DeepSeekOpportunityAnalyzer implements OpportunityAnalyzer {
           messages: deepSeekMessages(input),
           response_format: { type: "json_object" },
           temperature: 0,
-          max_tokens: 8_192,
+          max_tokens: this.options.maxTokens ?? 8_192,
+          thinking: { type: this.options.thinking ?? "enabled" },
         });
         const choice = response.choices?.[0];
         if (choice?.finish_reason === "length") {

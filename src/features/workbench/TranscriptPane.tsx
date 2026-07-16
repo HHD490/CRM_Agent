@@ -3,6 +3,7 @@
 import { forwardRef, useImperativeHandle, useRef } from "react";
 
 import type { WorkbenchTranscriptSegment } from "./types";
+import { speakerTone } from "./speaker-presentation";
 
 export interface TranscriptPaneHandle {
   scrollToSegment: (segmentId: string) => void;
@@ -69,6 +70,9 @@ export const TranscriptPane = forwardRef<TranscriptPaneHandle, TranscriptPanePro
               >
                 <div className="transcript-meta">
                   <span className="transcript-role">{roleLabels[segment.role]}</span>
+                  <span className={`speaker-badge speaker-tone-${speakerTone(segment.speaker)}`}>
+                    {segment.speaker}
+                  </span>
                   <time>{timestamp(segment.startMs)}</time>
                   <span>{segment.analysisStatus === "failed" ? "分析待重试" : "稳定"}</span>
                   {segment.confidence === "low" ? (

@@ -20,6 +20,7 @@ import { ReplayOpportunityAnalyzer } from "@/server/providers/analyzer/replay-an
 import type { OpportunityAnalyzer } from "@/server/providers/analyzer/types";
 import { ReplaySttProvider } from "@/server/providers/stt/replay-stt";
 import type { SttProvider, TranscriptEvent } from "@/server/providers/stt/types";
+import type { SpeakerRoleClassifier } from "@/server/providers/speaker-role/types";
 import { REPLAY_CATALOG } from "@/server/providers/replay/catalog";
 import { LocalAudioStore } from "@/server/storage/audio-store";
 import { createProviders } from "@/server/services/provider-factory";
@@ -142,6 +143,7 @@ class FixtureStt implements SttProvider {
 async function testRuntime(input: {
   stt: SttProvider;
   analyzer?: OpportunityAnalyzer;
+  speakerClassifier?: SpeakerRoleClassifier;
   ids?: string[];
 }) {
   const root = await mkdtemp(path.join(tmpdir(), "crm-import-"));
@@ -159,6 +161,7 @@ async function testRuntime(input: {
         })),
       } satisfies OpportunityAnalyzer),
     stt: input.stt,
+    speakerClassifier: input.speakerClassifier,
     audioStore: new LocalAudioStore(root),
     now: () => now,
     idFactory: () => ids.shift() ?? crypto.randomUUID(),
@@ -231,6 +234,71 @@ describe.sequential("recording import route", () => {
         analysisStatus: "pending",
       }),
     ]);
+  });
+
+  it("automatically maps high-confidence speaker roles and reconciles opportunities", async () => {
+    const analyzer = {
+      analyze: vi.fn(async () => ({
+        detectedDomain: "general" as const,
+        rollingSummary: "客户计划采购 CRM。",
+        suggestions: [],
+      })),
+    };
+    const speakerClassifier = {
+      classify: vi.fn(async () => [
+        {
+          speaker: "speaker_0",
+          role: "sales" as const,
+          confidence: "high" as const,
+          evidenceSegmentIds: ["session-import-1:provider-sales"],
+          reason: "主动询问客户需求",
+        },
+        {
+          speaker: "speaker_1",
+          role: "customer" as const,
+          confidence: "high" as const,
+          evidenceSegmentIds: ["session-import-1:provider-customer"],
+          reason: "表达采购计划和预算",
+        },
+      ]),
+    } satisfies SpeakerRoleClassifier;
+    const runtime = await testRuntime({
+      stt: new FixtureStt([
+        {
+          type: "final",
+          segment: {
+            ...finalSegment("provider-sales"),
+            speaker: "speaker_0",
+            text: "我先了解一下贵司的采购需求。",
+          },
+        },
+        {
+          type: "final",
+          segment: {
+            ...finalSegment("provider-customer"),
+            speaker: "speaker_1",
+          },
+        },
+      ]),
+      analyzer,
+      speakerClassifier,
+    });
+
+    const request = await importRequest(audioFile());
+    const response = await withRuntime(runtime, () => importRecording(request));
+    expect(response.status).toBe(200);
+    await lines(response);
+
+    expect(speakerClassifier.classify).toHaveBeenCalledOnce();
+    expect(analyzer.analyze).toHaveBeenCalledOnce();
+    expect(runtime.repositories.sessions.get("session-import-1")).toMatchObject({
+      speakerMap: {
+        speaker_0: "sales",
+        speaker_1: "customer",
+      },
+      reconciliationRequired: false,
+      rollingSummary: "客户计划采购 CRM。",
+    });
   });
 
   it("emits one retryable terminal error and leaves a retrievable consistent projection", async () => {

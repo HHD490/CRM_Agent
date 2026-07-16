@@ -381,6 +381,18 @@ describe("Workbench", () => {
     expect(screen.getByText("实时时间戳为浏览器侧估算值")).toBeVisible();
   });
 
+  it("shows raw speaker ids beside transcript rows and mapping samples", () => {
+    render(<Workbench initialProjection={budgetChangeProjection()} />);
+
+    expect(screen.getAllByText("speaker_1")).toHaveLength(4);
+    expect(
+      screen.getByTitle("我们大约有 200 个用户，需要升级 CRM。"),
+    ).toBeVisible();
+    expect(
+      screen.getByText("说话人映射（AI 自动判断，可手动调整）"),
+    ).toBeVisible();
+  });
+
   it("keeps transcript evidence available when audio is missing", () => {
     render(
       <Workbench

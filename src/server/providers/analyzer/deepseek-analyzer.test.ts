@@ -54,10 +54,52 @@ describe("DeepSeekOpportunityAnalyzer", () => {
         model: "deepseek-v4-pro",
         response_format: { type: "json_object" },
         temperature: 0,
+        max_tokens: 8_192,
+        thinking: { type: "enabled" },
       }),
     );
     expect(create.mock.calls[0]?.[0].messages[0]?.content).toContain(
       "Return only one valid JSON object",
+    );
+  });
+
+  it("applies low-cost output and thinking options", async () => {
+    const create = vi.fn(async () => ({
+      choices: [{
+        finish_reason: "stop",
+        message: {
+          content: JSON.stringify({
+            detectedDomain: "general",
+            rollingSummary: "",
+            suggestions: [],
+          }),
+        },
+      }],
+    }));
+    const analyzer = new DeepSeekOpportunityAnalyzer(
+      { chat: { completions: { create } } } as DeepSeekAnalyzerClient,
+      "deepseek-v4-flash",
+      { maxTokens: 4_096, thinking: "disabled" },
+    );
+
+    await analyzer.analyze(
+      buildAnalysisContext({
+        mode: "incremental",
+        domain: "general",
+        domainMode: "auto",
+        rollingSummary: "",
+        segments: [],
+        opportunities: [],
+        suppressedEvidenceIds: [],
+      }),
+    );
+
+    expect(create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: "deepseek-v4-flash",
+        max_tokens: 4_096,
+        thinking: { type: "disabled" },
+      }),
     );
   });
 });

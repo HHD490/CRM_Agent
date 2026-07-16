@@ -5,6 +5,7 @@ import Link from "next/link";
 import type { ActiveSpeaker, RealtimeStatus } from "@/features/realtime/useRealtimeTranscription";
 
 import type { WorkbenchProjection } from "./types";
+import { speakerTone } from "./speaker-presentation";
 
 interface SessionControlsProps {
   projection: WorkbenchProjection;
@@ -59,6 +60,16 @@ export function SessionControls({
     ...Object.keys(projection.speakerMap),
     ...projection.transcript.map((segment) => segment.speaker),
   ])].sort();
+  const speakerSamples = new Map(
+    speakers.map((speaker) => [
+      speaker,
+      projection.transcript
+        .filter((segment) => segment.speaker === speaker)
+        .slice(0, 2)
+        .map(({ text }) => text.trim())
+        .filter(Boolean),
+    ]),
+  );
   const domainValue = projection.domainMode === "auto" ? "auto" : projection.domain;
 
   return (
@@ -152,10 +163,19 @@ export function SessionControls({
         </div>
       ) : speakers.length > 0 ? (
         <fieldset className="speaker-mapping" disabled={busy}>
-          <legend>说话人映射</legend>
+          <legend>说话人映射（AI 自动判断，可手动调整）</legend>
           {speakers.map((speaker) => (
             <label key={speaker}>
-              <span>{speaker}</span>
+              <span className="speaker-mapping-identity">
+                <strong className={`speaker-badge speaker-tone-${speakerTone(speaker)}`}>
+                  {speaker}
+                </strong>
+                {(speakerSamples.get(speaker) ?? []).map((sample, index) => (
+                  <small key={`${speaker}-${index}`} title={sample}>
+                    示例：{sample.length > 32 ? `${sample.slice(0, 32)}…` : sample}
+                  </small>
+                ))}
+              </span>
               <select
                 aria-label={`${speaker} 角色`}
                 value={projection.speakerMap[speaker] ?? "unknown"}
